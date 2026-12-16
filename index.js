@@ -3,7 +3,17 @@
 // Minato-style: endpoints return the ACTUAL FILE (mp3/mp4), not a JSON link.
 // No API key (free, Zahid's decision). No friends' APIs. No hardcoded tokens.
 // Upstream links (googlevideo etc.) are IP-locked — they are NEVER returned
-// to the caller; files are always streamed through this server (/api/proxy).
+// to the caller; files are always streamed through this server (/api/proxy),
+// ya yt-dlp khud download karke pipe karta hai (download aur serve ek hi
+// server/IP se — IP-lock ka sawal hi nahi).
+//
+// Chains (har source browser-feel hai — headers, cookies, jitter — aur
+// challenge milne par agle fallback par jata hai):
+//   ytmp3:   1) yt-dlp (REAL mp3 agar ffmpeg ho, warna m4a)  2) YT Music probe
+//            3) SnapYT (aakhri — Cloudflare challenge deta hai)
+//   tiktok:  1) tikwm (no-watermark)  2) yt-dlp TikTok
+//   download: YouTube -> yt-dlp, TikTok -> tikwm/yt-dlp, IG/FB/generic -> yt-dlp
+// DEAD hata diye: videodownloadertools (quota khatam), y2mate (site key nahi deti).
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
@@ -11,7 +21,8 @@ const { ytId, isYtUrl, detectPlatform, safeFilename, fail, cacheGet, cacheSet } 
 const { streamUrl, bestAudioFormat, bestVideoFormat } = require('./src/proxy');
 const { searchMusic, probePlayer } = require('./src/ytmusic');
 const { snapyt } = require('./src/snapyt');
-const { aioFetch, tikwm } = require('./src/fallbacks');
+const { tikwm } = require('./src/fallbacks');
+const { getMediaUrl, getInfo, pipeMedia, ytdlpAvailable, hasFfmpeg } = require('./src/ytdlp');
 
 process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err && err.message ? err.message : err));
 process.on('uncaughtException', (err) => console.error('[uncaughtException]', err && err.message ? err.message : err));
@@ -53,12 +64,38 @@ function fileLink(fileUrl) {
 }
 
 // GET /api/ytmp3?q= | ?url=  -> direct MP3 file
-// Chain: 1) SnapYT mp3  2) YT Music player audio  3) videodownloadertools audio
+// Chain: 1) yt-dlp  2) YT Music player audio  3) SnapYT (last)
 app.get('/api/ytmp3', async (req, res) => {
   try {
     const { videoId, title, url } = await resolveYouTube(req.query.q, req.query.url);
     const errors = [];
-    // 1) SnapYT
+    // 1) yt-dlp (primary)
+    try {
+      if (await ytdlpAvailable()) {
+        if (req.query.json === '1') {
+          const fileUrl = await getMediaUrl(url, 'audio');
+          const name = safeFilename(title || videoId, 'm4a');
+          return sendJsonMeta(res, { title, video_id: videoId, file: fileLink(fileUrl), filename: name, source: 'ytdlp' });
+        }
+        const ext = (await hasFfmpeg()) ? 'mp3' : 'm4a';
+        const name = safeFilename(title || videoId, ext);
+        await pipeMedia(url, 'audio', res, { filename: name });
+        return;
+      }
+      errors.push('ytdlp: binary nahi mili');
+    } catch (e) { errors.push('ytdlp: ' + e.message); }
+    // 2) YT Music player (m4a fallback — real mp3 nahi, is liye ext m4a)
+    try {
+      const probe = await probePlayer(videoId);
+      const best = probe && bestAudioFormat(probe.formats);
+      if (best && best.url) {
+        const name = safeFilename(title || probe.title || videoId, 'm4a');
+        if (req.query.json === '1') return sendJsonMeta(res, { title: title || probe.title, video_id: videoId, file: fileLink(best.url), filename: name, source: 'ytmusic-' + probe.client });
+        await streamUrl(req, res, best.url, { filename: name, contentType: 'audio/mp4' }); return;
+      }
+      if (probe) errors.push('ytmusic: usable audio format nahi mila');
+    } catch (e) { errors.push('ytmusic: ' + e.message); }
+    // 3) SnapYT (last resort — Cloudflare challenge aksar rokta hai)
     try {
       const s = await snapyt(url);
       const mp3 = s.formats.find((f) => f.is_mp3 && (f.download_url || f.stream_url));
@@ -70,32 +107,12 @@ app.get('/api/ytmp3', async (req, res) => {
         await streamUrl(req, res, fileUrl, { filename: name, contentType: 'audio/mpeg', referer: 'https://www.snapyt.app/' }); return;
       }
     } catch (e) { errors.push('snapyt: ' + e.message); }
-    // 2) YT Music player
-    try {
-      const probe = await probePlayer(videoId);
-      const best = probe && bestAudioFormat(probe.formats);
-      if (best && best.url) {
-        const name = safeFilename(title || probe.title || videoId, 'mp3');
-        if (req.query.json === '1') return sendJsonMeta(res, { title: title || probe.title, video_id: videoId, file: fileLink(best.url), filename: name, source: 'ytmusic-' + probe.client });
-        await streamUrl(req, res, best.url, { filename: name, contentType: 'audio/mpeg' }); return;
-      }
-    } catch (e) { errors.push('ytmusic: ' + e.message); }
-    // 3) videodownloadertools
-    try {
-      const a = await aioFetch(url);
-      const audio = a.medias.find((m) => m.ext === 'mp3' || m.type === 'audio');
-      if (audio) {
-        const name = safeFilename(title || a.title || videoId, 'mp3');
-        if (req.query.json === '1') return sendJsonMeta(res, { title: title || a.title, video_id: videoId, file: fileLink(audio.url), filename: name, source: 'aio' });
-        await streamUrl(req, res, audio.url, { filename: name, contentType: 'audio/mpeg' }); return;
-      }
-    } catch (e) { errors.push('aio: ' + e.message); }
     return fail(res, 502, 'MP3 nahi mila — sab sources fail: ' + errors.join(' | '));
   } catch (e) { return fail(res, e.status || 502, e.message); }
 });
 
 // GET /api/tiktok?url=  -> direct no-watermark MP4 file
-// Chain: 1) tikwm hdplay  2) videodownloadertools video
+// Chain: 1) tikwm hdplay  2) yt-dlp TikTok
 app.get('/api/tiktok', async (req, res) => {
   try {
     const url = String(req.query.url || '').trim();
@@ -111,14 +128,17 @@ app.get('/api/tiktok', async (req, res) => {
       }
     } catch (e) { errors.push('tikwm: ' + e.message); }
     try {
-      const a = await aioFetch(url);
-      const vid = a.medias.find((m) => m.ext === 'mp4' || m.type === 'video');
-      if (vid) {
-        const name = safeFilename(a.title || 'tiktok', 'mp4');
-        if (req.query.json === '1') return sendJsonMeta(res, { title: a.title, file: fileLink(vid.url), filename: name, source: 'aio' });
-        await streamUrl(req, res, vid.url, { filename: name, contentType: 'video/mp4' }); return;
+      if (await ytdlpAvailable()) {
+        if (req.query.json === '1') {
+          const fileUrl = await getMediaUrl(url, 'video');
+          const name = safeFilename('tiktok', 'mp4');
+          return sendJsonMeta(res, { title: null, file: fileLink(fileUrl), filename: name, source: 'ytdlp' });
+        }
+        await pipeMedia(url, 'video', res, { filename: safeFilename('tiktok', 'mp4') });
+        return;
       }
-    } catch (e) { errors.push('aio: ' + e.message); }
+      errors.push('ytdlp: binary nahi mili');
+    } catch (e) { errors.push('ytdlp: ' + e.message); }
     return fail(res, 502, 'TikTok video nahi mili: ' + errors.join(' | '));
   } catch (e) { return fail(res, e.status || 502, e.message); }
 });
@@ -131,22 +151,21 @@ app.get('/api/download', async (req, res) => {
     if (!/^https?:\/\//i.test(url)) return fail(res, 400, 'url do');
     const platform = detectPlatform(url);
     if (platform === 'youtube') {
-      if (type === 'audio') return res.redirect(307, `/api/ytmp3?url=${encodeURIComponent(url)}`);
+      if (type === 'audio') return res.redirect(307, `/api/ytmp3?url=${encodeURIComponent(url)}${req.query.json === '1' ? '&json=1' : ''}`);
       const id = ytId(url);
       if (!id) return fail(res, 400, 'Valid YouTube URL do');
       const errors = [];
       try {
-        const s = await snapyt(url);
-        const want = parseInt(String(req.query.quality || '720').replace(/[^0-9]/g, ''), 10) || 720;
-        const vids = s.formats.filter((f) => (f.kind || '').includes('video') && (f.download_url || f.stream_url));
-        vids.sort((a, b) => Math.abs((parseInt((a.resolution || '').replace(/[^0-9]/g, ''), 10) || 0) - want) - Math.abs((parseInt((b.resolution || '').replace(/[^0-9]/g, ''), 10) || 0) - want));
-        if (vids[0]) {
-          const fileUrl = vids[0].download_url || vids[0].stream_url;
-          const name = safeFilename(s.title || id, 'mp4');
-          if (req.query.json === '1') return sendJsonMeta(res, { title: s.title, video_id: id, file: fileLink(fileUrl), filename: name, source: 'snapyt' });
-          await streamUrl(req, res, fileUrl, { filename: name, contentType: 'video/mp4', referer: 'https://www.snapyt.app/' }); return;
+        if (await ytdlpAvailable()) {
+          if (req.query.json === '1') {
+            const fileUrl = await getMediaUrl(url, 'video');
+            return sendJsonMeta(res, { video_id: id, file: fileLink(fileUrl), filename: safeFilename(id, 'mp4'), source: 'ytdlp' });
+          }
+          await pipeMedia(url, 'video', res, { filename: safeFilename(id, 'mp4') });
+          return;
         }
-      } catch (e) { errors.push('snapyt: ' + e.message); }
+        errors.push('ytdlp: binary nahi mili');
+      } catch (e) { errors.push('ytdlp: ' + e.message); }
       try {
         const probe = await probePlayer(id);
         const best = probe && bestVideoFormat(probe.formats, 720);
@@ -158,21 +177,21 @@ app.get('/api/download', async (req, res) => {
       } catch (e) { errors.push('ytmusic: ' + e.message); }
       return fail(res, 502, 'YouTube video nahi mili: ' + errors.join(' | '));
     }
-    if (platform === 'tiktok') return res.redirect(307, `/api/tiktok?url=${encodeURIComponent(url)}`);
-    // Instagram / Facebook / generic: videodownloadertools
+    if (platform === 'tiktok') return res.redirect(307, `/api/tiktok?url=${encodeURIComponent(url)}${req.query.json === '1' ? '&json=1' : ''}`);
+    // Instagram / Facebook / generic: yt-dlp (1000+ sites)
     try {
-      const a = await aioFetch(url);
-      const pick = type === 'audio'
-        ? a.medias.find((m) => m.ext === 'mp3' || m.type === 'audio')
-        : a.medias.find((m) => m.ext === 'mp4' || m.type === 'video') || a.medias[0];
-      if (pick) {
-        const ext = pick.ext || (type === 'audio' ? 'mp3' : 'mp4');
-        const name = safeFilename(a.title || platform, ext);
-        if (req.query.json === '1') return sendJsonMeta(res, { title: a.title, platform, file: fileLink(pick.url), filename: name, source: 'aio' });
-        await streamUrl(req, res, pick.url, { filename: name, contentType: type === 'audio' ? 'audio/mpeg' : 'video/mp4' }); return;
+      if (!(await ytdlpAvailable())) throw new Error('yt-dlp binary nahi mili');
+      if (req.query.json === '1') {
+        const info = await getInfo(url);
+        const pick = type === 'audio'
+          ? info.formats.find((f) => f.acodec && f.acodec !== 'none' && (!f.vcodec || f.vcodec === 'none'))
+          : info.formats.filter((f) => f.vcodec && f.vcodec !== 'none').sort((a, b) => Math.abs((a.height || 0) - 720) - Math.abs((b.height || 0) - 720))[0];
+        if (!pick) throw new Error('koi usable format nahi mila');
+        return sendJsonMeta(res, { title: info.title, platform, file: fileLink(pick.url), filename: safeFilename(info.title || platform, pick.ext || 'mp4'), source: 'ytdlp' });
       }
+      await pipeMedia(url, type === 'audio' ? 'audio' : 'video', res, { filename: safeFilename(platform, type === 'audio' ? 'mp3' : 'mp4') });
+      return;
     } catch (e) { return fail(res, 502, 'Download nahi mila: ' + e.message); }
-    return fail(res, 502, 'Is URL ke liye koi file nahi mili');
   } catch (e) { return fail(res, e.status || 502, e.message); }
 });
 

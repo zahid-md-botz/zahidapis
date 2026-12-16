@@ -1,32 +1,31 @@
 'use strict';
 // SnapYT scraper — YouTube formats via snapyt.app (own scraping, no friend API).
-// Reused logic from ZAHID-API scrape-ytdownloader.js:
-//  POST wp-admin/admin-ajax.php {action: vd_fresh_nonce}
-//  POST {action: process_video_url, video_url, security: nonce} -> redirect
-//  GET redirect page -> parse #fmt-select optgroup options:
-//    data-url = stream (googlevideo), data-force = download, data-mp3 = bitrate.
+// Browser-feel: pehle homepage (cookies), rotated browser headers, jitter.
+// Challenge: SnapYT Cloudflare "Attention Required" (403) deta hai — us par
+// ChallengeError phenkta hai taake caller agle fallback par jaye, waqt zaya
+// na ho. Is liye ye chain mein AAKHRI fallback hai, pehla nahi.
 // All returned URLs are temporary + IP-locked: stream them via src/proxy.js.
-const axios = require('axios');
 const cheerio = require('cheerio');
-const { UA_MOBILE, cacheGet, cacheSet } = require('./util');
+const { browserGet, browserPost, primeSession, captchaFormFields, jitter } = require('./browser');
+const { cacheGet, cacheSet } = require('./util');
 
 const BASE = 'https://www.snapyt.app';
 const AJAX = `${BASE}/wp-admin/admin-ajax.php`;
 const HOME_ID = `${BASE}/id/`;
-const HEADERS = { 'User-Agent': UA_MOBILE, Accept: 'text/html,application/json,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8' };
 
 async function postForm(fields) {
-  const res = await axios.post(AJAX, new URLSearchParams(fields).toString(), {
-    timeout: 45000, headers: { ...HEADERS, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Referer: HOME_ID, Origin: BASE, 'X-Requested-With': 'XMLHttpRequest' },
-    validateStatus: (s) => s >= 200 && s < 500,
+  const body = new URLSearchParams({ ...fields, ...captchaFormFields() }).toString();
+  const res = await browserPost(AJAX, body, {
+    source: 'snapyt', timeout: 45000, ajax: true, mobile: true,
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Referer: HOME_ID, Origin: BASE },
   });
-  return res.data;
+  try { return JSON.parse(res.data); } catch { return res.data; }
 }
 async function getFreshNonce() {
   const j = await postForm({ action: 'vd_fresh_nonce' });
   if (j && j.success && j.data && j.data.nonce) return j.data.nonce;
-  const html = await axios.get(HOME_ID, { timeout: 45000, headers: HEADERS }).then((r) => r.data);
-  const m = String(html).match(/"nonce"\s*:\s*"([a-f0-9]+)"/);
+  const res = await browserGet(HOME_ID, { source: 'snapyt', navigation: true, timeout: 45000, mobile: true });
+  const m = String(res.data).match(/"nonce"\s*:\s*"([a-f0-9]+)"/);
   if (m) return m[1];
   throw new Error('SnapYT nonce not found');
 }
@@ -55,15 +54,18 @@ async function snapyt(ytUrl) {
   const key = 'snapyt:' + ytUrl;
   const hit = cacheGet(key);
   if (hit) return hit;
+  await primeSession(BASE, { source: 'snapyt' });
+  await jitter(300, 900);
   const nonce = await getFreshNonce();
   let j = await postForm({ action: 'process_video_url', video_url: ytUrl, security: nonce });
   if (!j || !j.success || !j.data || !j.data.redirect) {
+    await jitter(300, 800);
     const nonce2 = await getFreshNonce();
     j = await postForm({ action: 'process_video_url', video_url: ytUrl, security: nonce2 });
   }
   if (!j || !j.success || !j.data || !j.data.redirect) throw new Error('SnapYT: ' + (typeof j?.data === 'string' ? j.data : 'no redirect'));
-  const html = await axios.get(j.data.redirect, { timeout: 45000, headers: HEADERS }).then((r) => r.data);
-  const out = parseFormats(html);
+  const res = await browserGet(j.data.redirect, { source: 'snapyt', navigation: true, timeout: 45000, mobile: true });
+  const out = parseFormats(res.data);
   if (!out.formats.length && !out.title) throw new Error('SnapYT: empty preview');
   cacheSet(key, out, 3600 * 1000);
   return out;

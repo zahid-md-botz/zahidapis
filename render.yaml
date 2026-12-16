@@ -3,10 +3,16 @@ services:
     name: zahid-direct-file-api
     runtime: node
     plan: free
-    buildCommand: npm install
+    # yt-dlp standalone binary download karo (Render Node image mein yt-dlp
+    # pehle se nahi hota) + ffmpeg try karo (REAL mp3 ke liye; na mila to
+    # service m4a deti hai — build fail nahi hogi, `|| true` ki wajah se).
+    buildCommand: mkdir -p bin && curl -sL --max-time 120 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o bin/yt-dlp && chmod +x bin/yt-dlp && (apt-get update -qq && apt-get install -y -qq ffmpeg || true) && npm install
     startCommand: node index.js
     envVars:
       - key: NODE_ENV
         value: production
-      # No secrets needed. If a source ever needs a token, add it here in
-      # the Render dashboard — NEVER put tokens/keys in code or git.
+      - key: YTDLP_PATH
+        value: ./bin/yt-dlp
+      # No secrets needed. Captcha token (agar kabhi chahiye ho) sirf Render
+      # dashboard mein env var se do — NEVER put tokens/keys in code or git.
+      #   HCAPTCHA_TOKEN / TURNSTILE_TOKEN (optional)
