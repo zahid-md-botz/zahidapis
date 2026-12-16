@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: zahid-direct-file-api
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node index.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # No secrets needed. If a source ever needs a token, add it here in
+      # the Render dashboard — NEVER put tokens/keys in code or git.
