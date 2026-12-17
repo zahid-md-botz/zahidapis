@@ -6,7 +6,7 @@
 // STANDING RULE (Zahid, 2026-12-17): KISI AUR KI API CALL NAHI — agar
 // uski API down ho gayi to hamara system toot jayega. Sirf bheje gaye
 // scrapers (KumpulanScraper zip) se downloader PLATFORMS ko scrape karo:
-// omdown.site, y2mate, getdl, SnapYT. Koi Lodearink, koi Minato, koi
+// omdown.site, y2mate, getdl, ytdownloader.tech, SnapYT. Koi Lodearink, koi Minato, koi
 // friends' API nahi. Direct YouTube bhi nahi (YT Music probe hata diya —
 // Render IP par YouTube bot-check deta hai; yt-dlp sirf AAKHRI fallback
 // hai, local engine). Har call scraping system se file deti hai:
@@ -20,8 +20,9 @@
 // Chains (har source browser-feel hai — headers, cookies, jitter — aur
 // challenge milne par agle fallback par jata hai):
 //   ytmp3:   1) omdown (direct scrape, MP3 320kbps)  2) y2mate (converter)
-//            3) getdl (mp4 -> ffmpeg MP3)  4) SnapYT (platform scrape)
-//            5) yt-dlp (LAST — local engine fallback)
+//            3) getdl (mp4 -> ffmpeg MP3)  4) ytdownloader.tech (portable
+//            file URLs, resolve -> prepare -> poll)  5) SnapYT (platform scrape)
+//            6) yt-dlp (LAST — local engine fallback)
 //   tiktok:  1) yt-dlp TikTok (tikwm API hata di — teesri party ki API thi)
 //   download: YouTube video -> omdown/y2mate/getdl/yt-dlp;
 //             IG/FB/generic -> yt-dlp (1000+ sites)
@@ -39,6 +40,7 @@ const { streamCinemind } = require('./src/cinemind');
 const { resolveOmdown, streamOmdownFormat } = require('./src/platforms/omdown');
 const { convertY2mate } = require('./src/platforms/y2mate');
 const { resolveGetdl } = require('./src/platforms/getdl');
+const { resolveYtdownloader } = require('./src/platforms/ytdownloader');
 
 process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err && err.message ? err.message : err));
 process.on('uncaughtException', (err) => console.error('[uncaughtException]', err && err.message ? err.message : err));
@@ -53,7 +55,7 @@ const apiLimiter = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: 
 app.use('/api', apiLimiter);
 
 app.get('/', (req, res) => res.json({ status: true, creator: 'ZAIDI', service: 'zahid-direct-file-api',
-  endpoints: ['/health', '/api/ytmp3?q=|url=', '/api/ytdownloader?q=|url=', '/api/omdown?q=|url=', '/api/y2mate?q=|url=', '/api/getdl?q=|url=', '/api/snapyt?q=|url=', '/api/tiktok?url=', '/api/download?url=', '/api/proxy?url=', '/api/cinemind?url=', '/api/cinemind-download?url='],
+  endpoints: ['/health', '/api/ytmp3?q=|url=', '/api/ytdownloader?q=|url=', '/api/omdown?q=|url=', '/api/y2mate?q=|url=', '/api/getdl?q=|url=', '/api/ytdl?q=|url=', '/api/snapyt?q=|url=', '/api/tiktok?url=', '/api/download?url=', '/api/proxy?url=', '/api/cinemind?url=', '/api/cinemind-download?url='],
   note: 'Direct file, Minato-style. No API key.' }));
 app.get('/health', async (req, res) => {
   // Fast check only — keep-alive ping kabhi binary download trigger na kare.
@@ -170,6 +172,23 @@ async function attemptGetdl(ctx) {
       ? streamToMp3(req, res, audio.downloadUrl, { filename: name, referer: 'https://getdl.space/' })
       : streamUrl(req, res, audio.downloadUrl, { filename: name, contentType: 'video/mp4', referer: 'https://getdl.space/' }) };
 }
+async function attemptYtdownloader(ctx) {
+  const y = await resolveYtdownloader(ctx.url);
+  if (ctx.type === 'mp4') {
+    const video = await y.ensureVideo(720);
+    const name = safeFilename(ctx.title || y.title || ctx.videoId, 'mp4');
+    return { title: ctx.title || y.title, format: 'mp4', filename: name, source: 'ytdownloader',
+      serve: (req, res) => streamUrl(req, res, video.downloadUrl, { filename: name, contentType: 'video/mp4', referer: 'https://ytdownloader.tech/' }) };
+  }
+  const audio = await y.ensureAudio();
+  const ffmpeg = await hasFfmpeg();
+  const ext = ffmpeg ? 'mp3' : 'm4a';
+  const name = safeFilename(ctx.title || y.title || ctx.videoId, ext);
+  return { title: ctx.title || y.title, format: ext, filename: name, source: 'ytdownloader',
+    serve: (req, res) => ffmpeg
+      ? streamToMp3(req, res, audio.downloadUrl, { filename: name, referer: 'https://ytdownloader.tech/' })
+      : streamUrl(req, res, audio.downloadUrl, { filename: name, contentType: 'audio/mp4', referer: 'https://ytdownloader.tech/' }) };
+}
 async function attemptSnapyt(ctx) {
   const s = await snapyt(ctx.url);
   let fmt = null;
@@ -205,13 +224,13 @@ async function attemptYtdlp(ctx) {
 // GET /api/ytmp3?q= | ?url=  -> direct MP3 file
 // Chain (platform scrapes pehle, direct YouTube AAKHRI):
 //   1) omdown (direct scrape, MP3 320kbps)  2) y2mate (converter)
-//   3) getdl (mp4 -> ffmpeg MP3)  4) SnapYT (platform scrape)
-//   5) yt-dlp (LAST — local engine fallback)
+//   3) getdl (mp4 -> ffmpeg MP3)  4) ytdownloader.tech (portable file URLs)
+//   5) SnapYT (platform scrape)  6) yt-dlp (LAST — local engine fallback)
 app.get('/api/ytmp3', async (req, res) => {
   try {
     const { videoId, title, url } = await resolveYouTube(req.query.q, req.query.url);
     await runChain(req, res, { videoId, title, url, type: 'mp3',
-      attempts: [attemptOmdown, attemptY2mate, attemptGetdl, attemptSnapyt, attemptYtdlp],
+      attempts: [attemptOmdown, attemptY2mate, attemptGetdl, attemptYtdownloader, attemptSnapyt, attemptYtdlp],
       fileModePath: `/api/ytmp3?url=${encodeURIComponent(url)}`,
       failMsg: 'MP3 nahi mila — sab sources fail: ' });
   } catch (e) { return fail(res, e.status || 502, e.message); }
@@ -282,7 +301,7 @@ app.get('/api/download', async (req, res) => {
 // --- Named platform endpoints (naam ke hisab se, alag alag) ---
 // Har endpoint ek hi platform use karta hai (MP3 + MP4 dono, ?type=mp3|mp4,
 // default mp3). /api/ytdownloader poori chain hai (omdown -> y2mate ->
-// getdl -> SnapYT -> yt-dlp LAST). JSON mode mein download_url hamesha is
+// getdl -> ytdownloader.tech -> SnapYT -> yt-dlp LAST). JSON mode mein download_url hamesha is
 // endpoint ki APNI file-mode URL hoti hai (raw upstream link kabhi nahi).
 async function namedEndpoint(req, res, attempts) {
   try {
@@ -297,8 +316,9 @@ async function namedEndpoint(req, res, attempts) {
 app.get('/api/omdown', (req, res) => namedEndpoint(req, res, [attemptOmdown]));
 app.get('/api/y2mate', (req, res) => namedEndpoint(req, res, [attemptY2mate]));
 app.get('/api/getdl', (req, res) => namedEndpoint(req, res, [attemptGetdl]));
+app.get('/api/ytdl', (req, res) => namedEndpoint(req, res, [attemptYtdownloader]));
 app.get('/api/snapyt', (req, res) => namedEndpoint(req, res, [attemptSnapyt]));
-app.get('/api/ytdownloader', (req, res) => namedEndpoint(req, res, [attemptOmdown, attemptY2mate, attemptGetdl, attemptSnapyt, attemptYtdlp]));
+app.get('/api/ytdownloader', (req, res) => namedEndpoint(req, res, [attemptOmdown, attemptY2mate, attemptGetdl, attemptYtdownloader, attemptSnapyt, attemptYtdlp]));
 
 // GET /api/proxy?url=  -> generic stream proxy (Range support, no disk)
 app.get('/api/proxy', async (req, res) => {

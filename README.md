@@ -6,7 +6,7 @@ No API key (free — Zahid ka faisla). No hardcoded tokens.
 **STANDING RULE (Zahid, 2026-12-17): KISI AUR KI API CALL NAHI** — agar
 uski API down ho gayi to hamara system toot jayega. Sirf bheje gaye
 scrapers (KumpulanScraper zip) se downloader PLATFORMS ko scrape karo:
-omdown.site, y2mate, getdl, SnapYT. Koi Lodearink, koi Minato, koi
+omdown.site, y2mate, getdl, ytdownloader.tech, SnapYT. Koi Lodearink, koi Minato, koi
 friends' API nahi. Direct YouTube bhi nahi — yt-dlp sirf AAKHRI fallback
 hai (local engine). Har call scraping system se file deti hai: download
 link / download URL / direct file — WhatsApp bot mein use ho sake.
@@ -106,10 +106,11 @@ Fix:
 |---|---|
 | `GET /health` | `{ok:true}` — keep-alive ping ka target |
 | `GET /api/ytmp3?q=<song>` ya `?url=<yt link>` | Direct **MP3 file** (ffmpeg ho to real mp3, warna m4a) |
-| `GET /api/ytdownloader?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | **YT Downloader** — poori chain (omdown → y2mate → getdl → SnapYT → yt-dlp LAST), MP3 + MP4 |
+| `GET /api/ytdownloader?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | **YT Downloader** — poori chain (omdown → y2mate → getdl → ytdownloader.tech → SnapYT → yt-dlp LAST), MP3 + MP4 |
 | `GET /api/omdown?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | omdown.site scrape (MP3 320kbps + video 1080p–144p) |
 | `GET /api/y2mate?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | y2mate (y2-mate.sc) converter (MP3 + MP4) |
 | `GET /api/getdl?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | getdl.space scrape (MP3 via ffmpeg + MP4) |
+| `GET /api/ytdl?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | ytdownloader.tech scrape (MP3 via ffmpeg + MP4) — file URLs portable hain |
 | `GET /api/snapyt?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | SnapYT scrape (MP3 + MP4) — Cloudflare challenge aksar rokta hai |
 | `GET /api/tiktok?url=<tiktok link>` | Direct **no-watermark MP4** |
 | `GET /api/download?url=<link>&type=video\|audio` | Universal direct file (YouTube / TikTok / IG / FB) |
@@ -136,8 +137,9 @@ endpoint asal file deta hai. Galat `?type=` (mp3/mp4 ke ilawa) par 400.
 | `GET /api/omdown?q=\|url=&type=mp3\|mp4` | omdown.site (direct scrape) | ✅ 320kbps | ✅ 1080p–144p |
 | `GET /api/y2mate?q=\|url=&type=mp3\|mp4` | y2mate (y2-mate.sc converter) | ✅ | ✅ |
 | `GET /api/getdl?q=\|url=&type=mp3\|mp4` | getdl.space (direct scrape) | ✅ (ffmpeg se) | ✅ |
+| `GET /api/ytdl?q=\|url=&type=mp3\|mp4` | ytdownloader.tech (direct scrape) | ✅ (ffmpeg se, m4a 128kbps) | ✅ 1080p–144p |
 | `GET /api/snapyt?q=\|url=&type=mp3\|mp4` | SnapYT (platform scrape) | ✅ | ✅ |
-| `GET /api/ytdownloader?q=\|url=&type=mp3\|mp4` | **Full chain: omdown → y2mate → getdl → SnapYT → yt-dlp (LAST)** | ✅ | ✅ |
+| `GET /api/ytdownloader?q=\|url=&type=mp3\|mp4` | **Full chain: omdown → y2mate → getdl → ytdownloader.tech → SnapYT → yt-dlp (LAST)** | ✅ | ✅ |
 
 `/api/ytdownloader` hi asal **YT Downloader** hai — ek request par poori
 chain try hoti hai, jo platform pehle file de de usi ka `source` JSON mein
@@ -168,9 +170,23 @@ website ko seedha scrape karta hai (KumpulanScraper zip se port,
    `result.formats[]`. YouTube ke liye 2 formats, dono ka downloadUrl EK
    HI mp4 file hai (itag 18) — audio ke liye ffmpeg se MP3 banti hai
    (`src/proxy.js` streamToMp3); bina ffmpeg ke mp4 hi serve hoti hai.
-4. **SnapYT** (`src/platforms/snapyt.js`) — platform scrape, Cloudflare challenge
+4. **ytdownloader.tech** (`src/platforms/ytdownloader.js`) — POST /api/resolve
+   `{url}` (Origin + Referer: https://ytdownloader.tech/) → `videoId, title,
+   channel, durationSeconds, video[] (height/formatId/sizeBytes),
+   prepared.views` — resolve par SAB formats pehle se tayyar milte hain
+   (video 144p–1080p + `m4a:140` audio, 128kbps). File URLs
+   `ytdownloader.tech/api/file?token=<JWT>` — **portable** hain (doosri IP
+   se fetch: audio 200, 3,201,637 bytes, real M4A; video 200, 121 MB real
+   MP4). Wanted format tayyar na ho to POST /api/prepare `{url, formatId,
+   mode}` → poll `GET /api/prepare?job=` har 2.5s jab tak `status:"ready"`
+   (60s timeout) — pehle se tayyar / ghalat formatId par 400 aata hai
+   ("That download request is not valid."), is liye prepare sirf fallback
+   hai. Audio ke liye ffmpeg se MP3 banti hai (bina ffmpeg ke m4a serve
+   hoti hai). OmegaTech aur yt-dl-api dono isi engine ke wrapper hain —
+   hum engine ko seedha scrape karte hain, unki API ko call NAHI karte.
+5. **SnapYT** (`src/platforms/snapyt.js`) — platform scrape, Cloudflare challenge
    aksar rokta hai, is liye aakhri platform.
-5. **yt-dlp** (LAST) — local engine fallback; Render par YouTube bot-check
+6. **yt-dlp** (LAST) — local engine fallback; Render par YouTube bot-check
    par fail hota hai.
 
 Research note (inhein CALL nahi karte — sirf seekha gaya tareeqa apnaya
@@ -192,10 +208,11 @@ test abhi baaki hai — wo URL sirf Zahid de sakta hai.
 ## Sources (fallback chain, apni scraping — koi teesri party ki API nahi)
 
 - **YouTube MP3:** 1) **omdown** (direct scrape, MP3 320kbps) 2) **y2mate**
-  (converter, MP3) 3) **getdl** (mp4 -> ffmpeg MP3) 4) **SnapYT**
-  5) **yt-dlp** (LAST, local engine)
+  (converter, MP3) 3) **getdl** (mp4 -> ffmpeg MP3) 4) **ytdownloader.tech**
+  (m4a -> ffmpeg MP3) 5) **SnapYT** 6) **yt-dlp** (LAST, local engine)
 - **YouTube video:** 1) **omdown** (video 720p) 2) **y2mate** (MP4)
-  3) **getdl** (video MP4) 4) **yt-dlp** (LAST)
+  3) **getdl** (video MP4) 4) **ytdownloader.tech** (video MP4)
+  5) **yt-dlp** (LAST)
 - **TikTok:** **yt-dlp** TikTok (tikwm API hata di — teesri party ki API)
 - **IG / FB / generic:** **yt-dlp** getInfo + proxy stream
 - **Hata diye gaye (rule ke khilaf ya dead):** Lodearink omdown-wrap
