@@ -23,6 +23,7 @@ const { searchMusic, probePlayer } = require('./src/ytmusic');
 const { snapyt } = require('./src/snapyt');
 const { tikwm } = require('./src/fallbacks');
 const { getMediaUrl, getInfo, pipeMedia, ytdlpAvailable, hasFfmpeg, ensureYtdlp, checkYtdlpFast } = require('./src/ytdlp');
+const { streamCinemind } = require('./src/cinemind');
 
 process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err && err.message ? err.message : err));
 process.on('uncaughtException', (err) => console.error('[uncaughtException]', err && err.message ? err.message : err));
@@ -37,7 +38,7 @@ const apiLimiter = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: 
 app.use('/api', apiLimiter);
 
 app.get('/', (req, res) => res.json({ status: true, creator: 'ZAIDI', service: 'zahid-direct-file-api',
-  endpoints: ['/health', '/api/ytmp3?q=|url=', '/api/tiktok?url=', '/api/download?url=', '/api/proxy?url='],
+  endpoints: ['/health', '/api/ytmp3?q=|url=', '/api/tiktok?url=', '/api/download?url=', '/api/proxy?url=', '/api/cinemind?url=', '/api/cinemind-download?url='],
   note: 'Direct file, Minato-style. No API key.' }));
 app.get('/health', async (req, res) => {
   // Fast check only — keep-alive ping kabhi binary download trigger na kare.
@@ -212,6 +213,18 @@ app.get('/api/proxy', async (req, res) => {
     if (!/^https?:\/\//i.test(url)) return fail(res, 400, 'url do');
     await streamUrl(req, res, url, { filename: req.query.filename || undefined, contentType: req.query.type || undefined });
   } catch (e) { return fail(res, e.status || 502, 'Proxy fail: ' + e.message); }
+});
+
+// GET /api/cinemind?url=  -> MovieBox media URL via Cinemind (GZMovieBox) proxy
+// GET /api/cinemind-download?url=&name=&quality=  -> same, attachment download
+// SIRF MovieBox URLs: aam URL par Cinemind khud 502 deta hai, wo exact pass-through hota hai.
+app.get('/api/cinemind', async (req, res) => {
+  try { await streamCinemind(req, res, String(req.query.url || '').trim(), {}); }
+  catch (e) { return fail(res, e.status || 502, 'Cinemind fail: ' + e.message); }
+});
+app.get('/api/cinemind-download', async (req, res) => {
+  try { await streamCinemind(req, res, String(req.query.url || '').trim(), { download: true, name: req.query.name, quality: req.query.quality }); }
+  catch (e) { return fail(res, e.status || 502, 'Cinemind fail: ' + e.message); }
 });
 
 app.use((req, res) => fail(res, 404, 'Endpoint nahi mila'));

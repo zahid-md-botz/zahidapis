@@ -94,10 +94,27 @@ Fix:
 | `GET /api/tiktok?url=<tiktok link>` | Direct **no-watermark MP4** |
 | `GET /api/download?url=<link>&type=video\|audio` | Universal direct file (YouTube / TikTok / IG / FB) |
 | `GET /api/proxy?url=<file url>` | Generic stream proxy — Range support, disk par kuch save nahi |
+| `GET /api/cinemind?url=<moviebox media url>` | Cinemind (GZMovieBox) proxy se stream — **sirf MovieBox URLs** |
+| `GET /api/cinemind-download?url=<moviebox media url>&name=Movie&quality=720p` | Cinemind proxy se download, attachment filename ke saath |
 
 Har file endpoint par `?json=1` lagao to file ki jagah metadata milega —
 `file` field mein **hamare apne server ki** `/api/proxy?id=...` link hogi,
 kabhi IP-locked googlevideo link nahi.
+
+## Cinemind proxy (GZMovieBox)
+
+`https://proxy.cinemind.name.ng` — range-aware media proxy, **sirf MovieBox
+ki stream/download URLs ke liye**. Hamari service isko wrap karti hai:
+`/api/cinemind` aur `/api/cinemind-download` request ko Cinemind ke
+`/api/proxy` / `/api/proxy-download` par bhejte hain aur jawab (file ya
+error) exact wapas dete hain.
+
+**Limit — zaroor yaad rakho:** aam file URL (YouTube googlevideo, TikTok
+CDN, koi bhi generic URL) par Cinemind khud **502 "error code: 502"**
+deta hai, aur hamari service wo 502 exact pass-through karti hai — success
+invent nahi karti. Is liye YouTube/TikTok/IG ke liye Cinemind kaam nahi
+karega; wo sirf MovieBox media URLs ke liye hai. Asli MovieBox URL se live
+test abhi baaki hai — wo URL sirf Zahid de sakta hai.
 
 ## Sources (fallback chain, apni scraping)
 
