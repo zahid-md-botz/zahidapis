@@ -27,6 +27,7 @@
 // No new dependencies — axios + cheerio only. Koi secret / key nahi.
 const axios = require('axios');
 const cheerio = require('cheerio');
+const { bufferStreamToTemp, serveFile } = require('../proxy');
 
 const BASE = 'https://www.omdown.site';
 const UA =
@@ -245,7 +246,6 @@ async function streamOmdownFormat(req, res, session, format, opts = {}) {
     Referer: BASE + '/en',
   };
   if (jar && jar.size) headers.Cookie = jar.header();
-  if (req.headers.range) headers.Range = req.headers.range;
   let upstream;
   try {
     upstream = await axios.get(url, {
@@ -266,15 +266,13 @@ async function streamOmdownFormat(req, res, session, format, opts = {}) {
     try { body = await new Promise((resolve) => { let b = ''; upstream.data.on('data', (d) => { b += d.toString(); if (b.length > 2000) { try { upstream.data.destroy(); } catch {} resolve(b); } }); upstream.data.on('end', () => resolve(b)); upstream.data.on('error', () => resolve(b)); }); } catch {}
     throw new Error('omdown: media nahi mili (content-type ' + (ct || 'unknown') + ')' + (body ? ' — ' + body.trim().slice(0, 200) : ''));
   }
-  res.status(status === 206 ? 206 : 200);
-  res.setHeader('Content-Type', opts.contentType || ct);
-  if (opts.filename) res.setHeader('Content-Disposition', `attachment; filename="${String(opts.filename).replace(/"/g, '')}"`);
-  for (const h of ['content-length', 'content-range', 'accept-ranges']) {
-    if (upstream.headers[h]) res.setHeader(h, upstream.headers[h]);
-  }
-  res.setHeader('Cache-Control', 'no-store');
-  upstream.data.on('error', () => { try { res.end(); } catch {} });
-  upstream.data.pipe(res);
+  // Temp file mein buffer karo, phir serveFile() Content-Length + Range
+  // (206) ke saath de — seedha pipe chunked hota tha (bina length), Android
+  // Download Manager us par 0.0 B Paused dikhata tha (live proof 2026-12-17).
+  // Range serveFile() local temp se poora karta hai (upstream Range forward
+  // nahi — omdown stream URL IP+cookie locked hoti hai).
+  const { path: tmp } = await bufferStreamToTemp(upstream.data);
+  return serveFile(req, res, tmp, { filename: opts.filename, contentType: opts.contentType || ct });
 }
 
 module.exports = { resolveOmdown, streamOmdownFormat };

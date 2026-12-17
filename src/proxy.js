@@ -2,9 +2,19 @@
 // Generic stream proxy — the heart of the Minato-style service.
 // Fetches the upstream file WITH proper UA + Referer, supports Range
 // (video seek), and streams bytes straight to the client.
-// NEVER saves to disk, NEVER returns the upstream (often IP-locked
-// googlevideo) link to the caller — the file always flows through us.
+// NEVER returns the upstream (often IP-locked googlevideo) link to the
+// caller — the file always flows through us.
+// File-mode downloads (downloadFile / streamToMp3) temp file mein buffer
+// hote hain taake Content-Length + Range (206) mil sake — Android Download
+// Manager chunked/unknown-length par 0.0 B Paused dikhata hai (2026-12-17).
+// /api/proxy (stream_url) bhi ab downloadFile se buffer karke inline serve
+// karta hai (browser mein play ho, Range/seek ke saath) — streamUrl() sirf
+// fallback ke liye rakha hai, koi route use nahi karta.
 const axios = require('axios');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
 const { UA_DESKTOP, assertPublicUrl } = require('./util');
 const { browserHeaders, randomUA, httpAgent, httpsAgent, ChallengeError } = require('./browser');
 
@@ -63,6 +73,103 @@ async function fetchUpstream(rawUrl, headers, opts = {}) {
   throw lastErr || new Error('fetch fail');
 }
 
+// --- Download-manager fix (2026-12-17): Android Downloads app 0.0 B Paused ---
+// Live proof (Render, is VM se): /api/ytdl file mode par Content-Length NAHI
+// tha (Transfer-Encoding: chunked, ffmpeg pipe), Accept-Ranges bhi nahi —
+// Range: bytes=0-99999 par 200 + POORI file (4,187,454 bytes) mili, 206 nahi.
+// Download Manager ko length + Range chahiye — is liye file-mode downloads
+// pehle TEMP FILE mein buffer hoti hain, phir serveFile() unhe Content-Length
+// + Range (206) ke saath deta hai. Temp file response ke baad delete hoti hai.
+// /api/proxy (stream_url, bot streaming) waisa hi streaming rehta hai.
+function tmpPath() { return path.join(os.tmpdir(), 'zahid-dl-' + crypto.randomBytes(8).toString('hex')); }
+function unlinkQuiet(p) { try { fs.unlink(p, () => {}); } catch {} }
+function bufferStreamToTemp(stream) {
+  const tmp = tmpPath();
+  return new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(tmp);
+    let bytes = 0;
+    let settled = false;
+    const done = (err, result) => {
+      if (settled) return; settled = true;
+      if (err) { try { out.destroy(); } catch {} unlinkQuiet(tmp); reject(err); }
+      else resolve(result);
+    };
+    stream.on('data', (d) => { bytes += d.length; });
+    stream.on('error', (e) => done(e || new Error('stream error')));
+    stream.on('end', () => { try { out.end(); } catch {} });
+    out.on('error', (e) => { try { stream.destroy(); } catch {} done(e || new Error('temp write error')); });
+    out.on('finish', () => done(null, { path: tmp, bytes }));
+    try { stream.pipe(out); } catch (e) { done(e); }
+  });
+}
+// Temp file ko download-manager-friendly headers ke saath serve karo:
+// Content-Length hamesha, Accept-Ranges: bytes hamesha, Range mile to 206 +
+// Content-Range (suffix range bhi), ghalat Range par 416. Temp file
+// response khatam/disconnect par delete hoti hai.
+async function serveFile(req, res, tmp, opts = {}) {
+  let stat;
+  try { stat = await fs.promises.stat(tmp); } catch { unlinkQuiet(tmp); throw new Error('temp file nahi mili'); }
+  const total = stat.size;
+  if (total <= 0) { unlinkQuiet(tmp); throw new Error('khali file mili'); }
+  const ct = opts.contentType || 'application/octet-stream';
+  let start = 0, end = total - 1, status = 200;
+  const range = String(req.headers.range || '').trim();
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (m) {
+      if (m[1] === '' && m[2] !== '') start = Math.max(0, total - parseInt(m[2], 10));
+      else {
+        start = m[1] ? parseInt(m[1], 10) : 0;
+        end = m[2] ? parseInt(m[2], 10) : total - 1;
+      }
+      end = Math.min(end, total - 1);
+      if (start >= total || end < start || Number.isNaN(start) || Number.isNaN(end)) {
+        res.status(416);
+        res.setHeader('Content-Range', `bytes */${total}`);
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Content-Type', ct);
+        unlinkQuiet(tmp);
+        res.end();
+        return;
+      }
+      status = 206;
+    }
+  }
+  res.status(status);
+  res.setHeader('Content-Type', ct);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Length', String(end - start + 1));
+  if (status === 206) res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+  // disposition: 'attachment' (download_url — file download) ya 'inline'
+  // (stream_url — browser mein hi khul kar play ho; attachment hota to
+  // browser download shuru kar deta). Filename ho to us ke saath do.
+  const disp = opts.disposition || 'attachment';
+  if (opts.filename) res.setHeader('Content-Disposition', `${disp}; filename="${String(opts.filename).replace(/"/g, '')}"`);
+  else if (disp === 'inline') res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('Cache-Control', 'no-store');
+  const stream = fs.createReadStream(tmp, { start, end });
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (done) return; done = true; try { stream.destroy(); } catch {} unlinkQuiet(tmp); resolve(); };
+    res.on('close', finish);
+    stream.on('error', () => { try { res.end(); } catch {} finish(); });
+    stream.pipe(res);
+  });
+}
+// File-mode download: upstream fetch (media check + "Preparing" retry andar)
+// -> temp file buffer -> Content-Length + Range serve. /api/proxy ke liye
+// NAHI (wo streamUrl se streaming rehta hai).
+async function downloadFile(req, res, rawUrl, opts = {}) {
+  await assertPublicUrl(rawUrl);
+  const headers = Object.assign(browserHeaders({ referer: opts.referer || 'https://www.youtube.com/' }), {
+    'User-Agent': randomUA(), Accept: '*/*', 'Accept-Encoding': 'identity',
+  }, opts.headers || {});
+  const upstream = await fetchUpstream(rawUrl, headers, { timeout: opts.timeout || 120000 });
+  const ct = opts.contentType || upstream.headers['content-type'] || 'application/octet-stream';
+  const { path: tmp } = await bufferStreamToTemp(upstream.data);
+  return serveFile(req, res, tmp, { filename: opts.filename, contentType: ct, disposition: opts.disposition });
+}
+
 async function streamUrl(req, res, rawUrl, opts = {}) {
   const { filename, contentType, referer } = opts;
   await assertPublicUrl(rawUrl);
@@ -114,9 +221,12 @@ function bestVideoFormat(formats, wantHeight = 720) {
   pool.sort((a, b) => Math.abs((a.height || 0) - wantHeight) - Math.abs((b.height || 0) - wantHeight));
   return pool[0] || null;
 }
-// Upstream file (jaise getdl ki mp4) ko ffmpeg se MP3 mein badal kar client
-// ko stream karo. Bina ffmpeg ke throw karta hai — caller phir file ko
-// jaisi hai waisi serve kare (format mp4). Koi disk use nahi.
+// Upstream file (jaise getdl ki mp4) ko ffmpeg se MP3 mein badal kar TEMP
+// FILE mein likho, phir serveFile() se Content-Length + Range ke saath do.
+// Pehle ffmpeg stdout seedha client ko pipe hota tha (chunked, bina length)
+// — Android Download Manager us par 0.0 B Paused dikhata tha (live proof
+// 2026-12-17). Bina ffmpeg ke throw karta hai — caller phir file ko jaisi
+// hai waisi serve kare (format mp4).
 const { spawn } = require('child_process');
 async function streamToMp3(req, res, rawUrl, opts = {}) {
   const { filename } = opts;
@@ -141,32 +251,28 @@ async function streamToMp3(req, res, rawUrl, opts = {}) {
     try { body = await new Promise((resolve) => { let b = ''; upstream.data.on('data', (d) => { b += d.toString(); if (b.length > 2000) { try { upstream.data.destroy(); } catch {} resolve(b); } }); upstream.data.on('end', () => resolve(b)); upstream.data.on('error', () => resolve(b)); }); } catch {}
     throw new Error('convert: media nahi mili (content-type ' + (ct || 'unknown') + ')' + (body ? ' — ' + body.trim().slice(0, 200) : ''));
   }
-  const ff = spawn(ffmpegBin, ['-v', 'error', '-i', 'pipe:0', '-vn', '-c:a', 'libmp3lame', '-q:a', '2', '-f', 'mp3', 'pipe:1'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const tmp = tmpPath();
+  const ff = spawn(ffmpegBin, ['-v', 'error', '-i', 'pipe:0', '-vn', '-c:a', 'libmp3lame', '-q:a', '2', '-f', 'mp3', tmp], { stdio: ['pipe', 'pipe', 'pipe'] });
   let errBuf = '';
   ff.stderr.on('data', (d) => { errBuf += d.toString(); if (errBuf.length > 2000) errBuf = errBuf.slice(-2000); });
-  return new Promise((resolve, reject) => {
-    let sent = false;
-    const timer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch {} try { upstream.data.destroy(); } catch {} if (!sent) reject(new Error('convert timeout')); }, 180000);
-    ff.stdout.on('data', (chunk) => {
-      if (!sent) {
-        sent = true;
-        res.status(200);
-        res.setHeader('Content-Type', 'audio/mpeg');
-        if (filename) res.setHeader('Content-Disposition', `attachment; filename="${String(filename).replace(/"/g, '')}"`);
-        res.setHeader('Cache-Control', 'no-store');
-      }
-      if (!res.write(chunk)) ff.stdout.pause();
-    });
-    res.on('drain', () => { try { ff.stdout.resume(); } catch {} });
-    ff.on('error', () => { clearTimeout(timer); if (!sent) reject(new Error('ffmpeg spawn fail')); });
-    ff.on('close', (code) => {
+  ff.stdin.on('error', () => {});
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (err) => {
+      if (settled) return; settled = true;
       clearTimeout(timer);
-      if (!sent) reject(new Error('ffmpeg exit ' + code + ': ' + errBuf.trim().slice(-200)));
-      else { try { res.end(); } catch {} resolve(); }
+      if (err) { unlinkQuiet(tmp); reject(err); } else resolve();
+    };
+    const timer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch {} try { upstream.data.destroy(); } catch {} done(new Error('convert timeout')); }, 180000);
+    ff.on('error', () => done(new Error('ffmpeg spawn fail')));
+    ff.on('close', (code) => {
+      if (code === 0) done(null);
+      else done(new Error('ffmpeg exit ' + code + ': ' + errBuf.trim().slice(-200)));
     });
     upstream.data.on('error', () => { try { ff.stdin.end(); } catch {} });
     upstream.data.pipe(ff.stdin);
-    res.on('close', () => { try { ff.kill('SIGKILL'); } catch {} try { upstream.data.destroy(); } catch {} });
+    res.on('close', () => { try { ff.kill('SIGKILL'); } catch {} try { upstream.data.destroy(); } catch {} done(new Error('client disconnect')); });
   });
+  return serveFile(req, res, tmp, { filename, contentType: 'audio/mpeg' });
 }
-module.exports = { streamUrl, streamToMp3, bestAudioFormat, bestVideoFormat, BLOCKED_HOSTS };
+module.exports = { streamUrl, streamToMp3, downloadFile, serveFile, bufferStreamToTemp, bestAudioFormat, bestVideoFormat, BLOCKED_HOSTS };

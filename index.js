@@ -33,7 +33,7 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
 const { ytId, isYtUrl, detectPlatform, safeFilename, fail, cacheGet, cacheSet } = require('./src/util');
-const { streamUrl, streamToMp3 } = require('./src/proxy');
+const { streamToMp3, downloadFile } = require('./src/proxy');
 const { snapyt } = require('./src/platforms/snapyt');
 const { getMediaUrl, getInfo, pipeMedia, ytdlpAvailable, hasFfmpeg, ensureYtdlp, checkYtdlpFast, searchYtdlp } = require('./src/ytdlp');
 const { streamCinemind } = require('./src/cinemind');
@@ -151,7 +151,7 @@ async function attemptY2mate(ctx) {
   if (!conv || !conv.downloadUrl) throw new Error('y2mate: downloadURL nahi mili');
   const name = safeFilename(ctx.title || conv.title || ctx.videoId, ctx.type);
   return { title: ctx.title || conv.title, format: ctx.type, filename: name, source: 'y2mate',
-    serve: (req, res) => streamUrl(req, res, conv.downloadUrl, { filename: name, contentType: ctx.type === 'mp4' ? 'video/mp4' : 'audio/mpeg', referer: 'https://y2-mate.sc/' }) };
+    serve: (req, res) => downloadFile(req, res, conv.downloadUrl, { filename: name, contentType: ctx.type === 'mp4' ? 'video/mp4' : 'audio/mpeg', referer: 'https://y2-mate.sc/' }) };
 }
 async function attemptGetdl(ctx) {
   const g = await resolveGetdl(ctx.url);
@@ -160,7 +160,7 @@ async function attemptGetdl(ctx) {
     if (!video) throw new Error('getdl: video format nahi mila');
     const name = safeFilename(ctx.title || g.title || ctx.videoId, 'mp4');
     return { title: ctx.title || g.title, format: 'mp4', filename: name, source: 'getdl',
-      serve: (req, res) => streamUrl(req, res, video.downloadUrl, { filename: name, contentType: 'video/mp4', referer: 'https://getdl.space/' }) };
+      serve: (req, res) => downloadFile(req, res, video.downloadUrl, { filename: name, contentType: 'video/mp4', referer: 'https://getdl.space/' }) };
   }
   const audio = g.pickAudio();
   if (!audio) throw new Error('getdl: audio format nahi mila');
@@ -170,7 +170,7 @@ async function attemptGetdl(ctx) {
   return { title: ctx.title || g.title, format: ext, filename: name, source: 'getdl',
     serve: (req, res) => ffmpeg
       ? streamToMp3(req, res, audio.downloadUrl, { filename: name, referer: 'https://getdl.space/' })
-      : streamUrl(req, res, audio.downloadUrl, { filename: name, contentType: 'video/mp4', referer: 'https://getdl.space/' }) };
+      : downloadFile(req, res, audio.downloadUrl, { filename: name, contentType: 'video/mp4', referer: 'https://getdl.space/' }) };
 }
 async function attemptYtdownloader(ctx) {
   const y = await resolveYtdownloader(ctx.url);
@@ -178,7 +178,7 @@ async function attemptYtdownloader(ctx) {
     const video = await y.ensureVideo(720);
     const name = safeFilename(ctx.title || y.title || ctx.videoId, 'mp4');
     return { title: ctx.title || y.title, format: 'mp4', filename: name, source: 'ytdownloader',
-      serve: (req, res) => streamUrl(req, res, video.downloadUrl, { filename: name, contentType: 'video/mp4', referer: 'https://ytdownloader.tech/' }) };
+      serve: (req, res) => downloadFile(req, res, video.downloadUrl, { filename: name, contentType: 'video/mp4', referer: 'https://ytdownloader.tech/' }) };
   }
   const audio = await y.ensureAudio();
   const ffmpeg = await hasFfmpeg();
@@ -187,7 +187,7 @@ async function attemptYtdownloader(ctx) {
   return { title: ctx.title || y.title, format: ext, filename: name, source: 'ytdownloader',
     serve: (req, res) => ffmpeg
       ? streamToMp3(req, res, audio.downloadUrl, { filename: name, referer: 'https://ytdownloader.tech/' })
-      : streamUrl(req, res, audio.downloadUrl, { filename: name, contentType: 'audio/mp4', referer: 'https://ytdownloader.tech/' }) };
+      : downloadFile(req, res, audio.downloadUrl, { filename: name, contentType: 'audio/mp4', referer: 'https://ytdownloader.tech/' }) };
 }
 async function attemptSnapyt(ctx) {
   const s = await snapyt(ctx.url);
@@ -203,7 +203,7 @@ async function attemptSnapyt(ctx) {
   const fileUrl = fmt.download_url || fmt.stream_url;
   const name = safeFilename(ctx.title || s.title || ctx.videoId, ctx.type);
   return { title: ctx.title || s.title, format: ctx.type, filename: name, source: 'snapyt', streamToken: fileLink(fileUrl),
-    serve: (req, res) => streamUrl(req, res, fileUrl, { filename: name, contentType: ctx.type === 'mp4' ? 'video/mp4' : 'audio/mpeg', referer: 'https://www.snapyt.app/' }) };
+    serve: (req, res) => downloadFile(req, res, fileUrl, { filename: name, contentType: ctx.type === 'mp4' ? 'video/mp4' : 'audio/mpeg', referer: 'https://www.snapyt.app/' }) };
 }
 async function attemptYtdlp(ctx) {
   if (!(await ytdlpAvailable())) throw new Error('ytdlp: binary nahi mili');
@@ -320,7 +320,10 @@ app.get('/api/ytdl', (req, res) => namedEndpoint(req, res, [attemptYtdownloader]
 app.get('/api/snapyt', (req, res) => namedEndpoint(req, res, [attemptSnapyt]));
 app.get('/api/ytdownloader', (req, res) => namedEndpoint(req, res, [attemptOmdown, attemptY2mate, attemptGetdl, attemptYtdownloader, attemptSnapyt, attemptYtdlp]));
 
-// GET /api/proxy?url=  -> generic stream proxy (Range support, no disk)
+// GET /api/proxy?url=  -> stream proxy (buffered, INLINE — browser mein
+// khul kar play ho, download NA ho; Content-Length + Range/206 ke saath,
+// taake browser player seek kar sake). Upstream (jaise ytdownloader.tech)
+// Range ignore karta hai, is liye Range local temp file se poora hota hai.
 app.get('/api/proxy', async (req, res) => {
   try {
     let url = String(req.query.url || '').trim();
@@ -332,7 +335,7 @@ app.get('/api/proxy', async (req, res) => {
       else url = stored;
     }
     if (!/^https?:\/\//i.test(url)) return fail(res, 400, 'url do');
-    await streamUrl(req, res, url, { filename: req.query.filename || undefined, contentType: req.query.type || undefined, headers: proxyHeaders || undefined });
+    await downloadFile(req, res, url, { filename: req.query.filename || undefined, contentType: req.query.type || undefined, headers: proxyHeaders || undefined, disposition: 'inline' });
   } catch (e) { return fail(res, e.status || 502, 'Proxy fail: ' + e.message); }
 });
 

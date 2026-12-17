@@ -28,6 +28,7 @@ const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const { bufferStreamToTemp, serveFile } = require('./proxy');
 
 const YTDLP_URL = process.env.YTDLP_DOWNLOAD_URL ||
   'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
@@ -203,8 +204,10 @@ async function getInfo(mediaUrl) {
   return { title: data.title || null, duration: data.duration || null, id: data.id || null, formats };
 }
 
-// File ko yt-dlp se download karke seedha client ko pipe karo.
-// kind: 'audio' | 'video'. res: express response (headers yahan set hote hain).
+// File ko yt-dlp se download karke TEMP FILE mein likho, phir serveFile()
+// se Content-Length + Range (206) ke saath do. Pehle stdout seedha client
+// ko pipe hota tha (chunked, bina length) — Android Download Manager us par
+// 0.0 B Paused dikhata tha (live proof 2026-12-17).
 // Returns { ext, converted } — ext 'mp3' (ffmpeg) ya 'm4a' (bina ffmpeg), video 'mp4'.
 // NOTE: yt-dlp `-x --audio-format mp3 -o -` stdout par convert NAHI karta
 // (WebM hi nikalta hai — live test 2026-12-16). Is liye REAL mp3 ke liye
@@ -256,39 +259,41 @@ async function pipeMedia(mediaUrl, kind, res, opts = {}) {
     ext = 'mp4'; contentType = 'video/mp4';
   }
 
-  return new Promise((resolve, reject) => {
-    let sent = false, errBuf = '', done = false;
-    const killAll = () => { for (const c of children) { try { c.kill('SIGKILL'); } catch {} } };
-    const timer = setTimeout(() => { killAll(); if (!sent) reject(new Error('yt-dlp timeout (180s)')); }, 180000);
-    const finish = (err) => {
-      if (done) return; done = true; clearTimeout(timer);
-      if (err) reject(err); else resolve({ ext, converted, contentType });
-    };
-    for (const c of children) c.stderr.on('data', (d) => { errBuf += d.toString(); if (errBuf.length > 4000) errBuf = errBuf.slice(-4000); });
-    source.stdout.on('data', (chunk) => {
-      if (!sent) {
-        sent = true;
-        res.status(200);
-        res.setHeader('Content-Type', opts.contentType || contentType);
-        if (opts.filename) res.setHeader('Content-Disposition', `attachment; filename="${String(opts.filename).replace(/"/g, '')}"`);
-        res.setHeader('Cache-Control', 'no-store');
-      }
-      if (!res.write(chunk)) source.stdout.pause();
-    });
-    res.on('drain', () => { try { source.stdout.resume(); } catch {} });
+  // Buffer: source stdout -> temp file; sab children band hone par serve.
+  const killAll = () => { for (const c of children) { try { c.kill('SIGKILL'); } catch {} } };
+  let errBuf = '', lastCode = 0;
+  const bufP = bufferStreamToTemp(source.stdout);
+  const allClosedP = new Promise((resolveClosed) => {
     let exited = 0;
-    const needExit = children.length;
     for (const c of children) {
-      c.on('error', () => { if (!sent) finish(new Error('spawn fail: ' + errBuf.trim().split('\n').slice(-2).join(' | ').slice(0, 300))); });
+      c.on('error', () => { try { source.stdout.destroy(new Error('spawn fail')); } catch {} });
       c.on('close', (code) => {
+        if (typeof code === 'number') lastCode = code;
         exited += 1;
-        if (exited < needExit) return;
-        if (!sent) finish(new Error('yt-dlp exit ' + code + ': ' + errBuf.trim().split('\n').slice(-2).join(' | ').slice(0, 300)));
-        else { try { res.end(); } catch {} finish(null); }
+        if (exited >= children.length) resolveClosed();
       });
     }
-    res.on('close', () => { killAll(); if (!sent) finish(new Error('client disconnect')); });
   });
+  const timer = setTimeout(() => {
+    killAll();
+    try { source.stdout.destroy(new Error('yt-dlp timeout (180s)')); } catch {}
+  }, 180000);
+  for (const c of children) c.stderr.on('data', (d) => { errBuf += d.toString(); if (errBuf.length > 4000) errBuf = errBuf.slice(-4000); });
+  res.on('close', () => { killAll(); try { source.stdout.destroy(); } catch {} });
+  try {
+    const [{ path: tmp, bytes }] = await Promise.all([bufP, allClosedP]);
+    clearTimeout(timer);
+    if (bytes <= 0) {
+      try { fs.unlinkSync(tmp); } catch {}
+      throw new Error('yt-dlp exit ' + lastCode + ': ' + errBuf.trim().split('\n').slice(-2).join(' | ').slice(0, 300));
+    }
+    await serveFile(req, res, tmp, { filename: opts.filename, contentType: opts.contentType || contentType });
+    return { ext, converted, contentType };
+  } catch (e) {
+    clearTimeout(timer);
+    killAll();
+    throw e;
+  }
 }
 
 // Search (q=) ka resolver — yt-dlp ytsearch (LOCAL engine, kisi aur ki
