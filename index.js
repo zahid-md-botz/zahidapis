@@ -7,6 +7,9 @@
 // ya yt-dlp khud download karke pipe karta hai (download aur serve ek hi
 // server/IP se — IP-lock ka sawal hi nahi).
 //
+// ?json=1 mode: JSON mein title, video_id, url, format aur download_url /
+// stream_url milte hain — dono APNI URLs (file-mode endpoint / proxy token),
+// raw googlevideo/CDN link kabhi nahi (IP-locked hota hai).
 // Chains (har source browser-feel hai — headers, cookies, jitter — aur
 // challenge milne par agle fallback par jata hai):
 //   ytmp3:   1) yt-dlp (REAL mp3 agar ffmpeg ho, warna m4a)  2) YT Music probe
@@ -69,6 +72,23 @@ function fileLink(fileUrl) {
   cacheSet('dl:' + id, fileUrl, 3600 * 1000);
   return `/api/proxy?id=${id}`;
 }
+// Caller ko hamesha APNI direct-file URL do — raw upstream URL kabhi nahi
+// (googlevideo/CDN links IP-locked hote hain, doosri machine par 403 dete hain).
+// download_url = isi service ka file-mode endpoint (kholo to asal file milegi),
+// stream_url  = isi service ka Range-capable proxy link (token, 1 ghanta valid),
+// file        = download_url hi (pehle wale callers ke liye, ab absolute).
+function baseUrl(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  return `${proto}://${req.get('host')}`;
+}
+function ownLinks(req, fileModePath, tokenPath) {
+  const base = baseUrl(req);
+  return {
+    download_url: base + fileModePath,
+    stream_url: base + (tokenPath || fileModePath),
+    file: base + fileModePath,
+  };
+}
 
 // GET /api/ytmp3?q= | ?url=  -> direct MP3 file
 // Chain: 1) yt-dlp  2) YT Music player audio  3) SnapYT (last)
@@ -81,8 +101,12 @@ app.get('/api/ytmp3', async (req, res) => {
       if (await ytdlpAvailable()) {
         if (req.query.json === '1') {
           const fileUrl = await getMediaUrl(url, 'audio');
-          const name = safeFilename(title || videoId, 'm4a');
-          return sendJsonMeta(res, { title, video_id: videoId, file: fileLink(fileUrl), filename: name, source: 'ytdlp' });
+          const ext = (await hasFfmpeg()) ? 'mp3' : 'm4a';
+          let t = title;
+          if (!t) { try { t = (await getInfo(url)).title || videoId; } catch {} }
+          const name = safeFilename(t || videoId, ext);
+          return sendJsonMeta(res, { title: t, video_id: videoId, url, format: ext, filename: name, source: 'ytdlp',
+            ...ownLinks(req, `/api/ytmp3?url=${encodeURIComponent(url)}`, fileLink(fileUrl)) });
         }
         const ext = (await hasFfmpeg()) ? 'mp3' : 'm4a';
         const name = safeFilename(title || videoId, ext);
@@ -97,7 +121,8 @@ app.get('/api/ytmp3', async (req, res) => {
       const best = probe && bestAudioFormat(probe.formats);
       if (best && best.url) {
         const name = safeFilename(title || probe.title || videoId, 'm4a');
-        if (req.query.json === '1') return sendJsonMeta(res, { title: title || probe.title, video_id: videoId, file: fileLink(best.url), filename: name, source: 'ytmusic-' + probe.client });
+        if (req.query.json === '1') return sendJsonMeta(res, { title: title || probe.title, video_id: videoId, url, format: 'm4a', filename: name, source: 'ytmusic-' + probe.client,
+          ...ownLinks(req, `/api/ytmp3?url=${encodeURIComponent(url)}`, fileLink(best.url)) });
         await streamUrl(req, res, best.url, { filename: name, contentType: 'audio/mp4' }); return;
       }
       if (probe) errors.push('ytmusic: usable audio format nahi mila');
@@ -110,7 +135,8 @@ app.get('/api/ytmp3', async (req, res) => {
       if (audio) {
         const fileUrl = audio.download_url || audio.stream_url;
         const name = safeFilename(title || s.title || videoId, 'mp3');
-        if (req.query.json === '1') return sendJsonMeta(res, { title: title || s.title, video_id: videoId, file: fileLink(fileUrl), filename: name, source: 'snapyt' });
+        if (req.query.json === '1') return sendJsonMeta(res, { title: title || s.title, video_id: videoId, url, format: 'mp3', filename: name, source: 'snapyt',
+          ...ownLinks(req, `/api/ytmp3?url=${encodeURIComponent(url)}`, fileLink(fileUrl)) });
         await streamUrl(req, res, fileUrl, { filename: name, contentType: 'audio/mpeg', referer: 'https://www.snapyt.app/' }); return;
       }
     } catch (e) { errors.push('snapyt: ' + e.message); }
@@ -130,7 +156,8 @@ app.get('/api/tiktok', async (req, res) => {
       const fileUrl = t.videoHd || t.videoSd;
       if (fileUrl) {
         const name = safeFilename(t.title || t.id || 'tiktok', 'mp4');
-        if (req.query.json === '1') return sendJsonMeta(res, { title: t.title, video_id: t.id, author: t.author, file: fileLink(fileUrl), filename: name, source: 'tikwm' });
+        if (req.query.json === '1') return sendJsonMeta(res, { title: t.title, video_id: t.id, author: t.author, url, format: 'mp4', filename: name, source: 'tikwm',
+          ...ownLinks(req, `/api/tiktok?url=${encodeURIComponent(url)}`, fileLink(fileUrl)) });
         await streamUrl(req, res, fileUrl, { filename: name, contentType: 'video/mp4', referer: 'https://www.tikwm.com/' }); return;
       }
     } catch (e) { errors.push('tikwm: ' + e.message); }
@@ -139,7 +166,8 @@ app.get('/api/tiktok', async (req, res) => {
         if (req.query.json === '1') {
           const fileUrl = await getMediaUrl(url, 'video');
           const name = safeFilename('tiktok', 'mp4');
-          return sendJsonMeta(res, { title: null, file: fileLink(fileUrl), filename: name, source: 'ytdlp' });
+          return sendJsonMeta(res, { title: null, url, format: 'mp4', filename: name, source: 'ytdlp',
+            ...ownLinks(req, `/api/tiktok?url=${encodeURIComponent(url)}`, fileLink(fileUrl)) });
         }
         await pipeMedia(url, 'video', res, { filename: safeFilename('tiktok', 'mp4') });
         return;
@@ -166,7 +194,9 @@ app.get('/api/download', async (req, res) => {
         if (await ytdlpAvailable()) {
           if (req.query.json === '1') {
             const fileUrl = await getMediaUrl(url, 'video');
-            return sendJsonMeta(res, { video_id: id, file: fileLink(fileUrl), filename: safeFilename(id, 'mp4'), source: 'ytdlp' });
+            let t = null; try { t = (await getInfo(url)).title || null; } catch {}
+            return sendJsonMeta(res, { title: t, video_id: id, url, format: 'mp4', filename: safeFilename(t || id, 'mp4'), source: 'ytdlp',
+              ...ownLinks(req, `/api/download?url=${encodeURIComponent(url)}&type=video`, fileLink(fileUrl)) });
           }
           await pipeMedia(url, 'video', res, { filename: safeFilename(id, 'mp4') });
           return;
@@ -178,7 +208,8 @@ app.get('/api/download', async (req, res) => {
         const best = probe && bestVideoFormat(probe.formats, 720);
         if (best && best.url) {
           const name = safeFilename(probe.title || id, 'mp4');
-          if (req.query.json === '1') return sendJsonMeta(res, { title: probe.title, video_id: id, file: fileLink(best.url), filename: name, source: 'ytmusic-' + probe.client });
+          if (req.query.json === '1') return sendJsonMeta(res, { title: probe.title, video_id: id, url, format: 'mp4', filename: name, source: 'ytmusic-' + probe.client,
+            ...ownLinks(req, `/api/download?url=${encodeURIComponent(url)}&type=video`, fileLink(best.url)) });
           await streamUrl(req, res, best.url, { filename: name, contentType: 'video/mp4' }); return;
         }
       } catch (e) { errors.push('ytmusic: ' + e.message); }
@@ -194,7 +225,8 @@ app.get('/api/download', async (req, res) => {
           ? info.formats.find((f) => f.acodec && f.acodec !== 'none' && (!f.vcodec || f.vcodec === 'none'))
           : info.formats.filter((f) => f.vcodec && f.vcodec !== 'none').sort((a, b) => Math.abs((a.height || 0) - 720) - Math.abs((b.height || 0) - 720))[0];
         if (!pick) throw new Error('koi usable format nahi mila');
-        return sendJsonMeta(res, { title: info.title, platform, file: fileLink(pick.url), filename: safeFilename(info.title || platform, pick.ext || 'mp4'), source: 'ytdlp' });
+        return sendJsonMeta(res, { title: info.title, platform, url, format: pick.ext || 'mp4', filename: safeFilename(info.title || platform, pick.ext || 'mp4'), source: 'ytdlp',
+          ...ownLinks(req, `/api/download?url=${encodeURIComponent(url)}&type=${type}`, fileLink(pick.url)) });
       }
       await pipeMedia(url, type === 'audio' ? 'audio' : 'video', res, { filename: safeFilename(platform, type === 'audio' ? 'mp3' : 'mp4') });
       return;
