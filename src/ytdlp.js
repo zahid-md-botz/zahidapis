@@ -16,9 +16,98 @@
 // zaroorat nahi). Player client force NAHI karte — default rotation kaam
 // karta hai; android/ios/tv/web akela force karne par is video par "only
 // images are available" aata hai (live test 2026-12-16).
+// v3 FIX (2026-12-17): binary GUARANTEED — sirf build-time par bharosa nahi.
+// Render dashboard se manual deploy mein Build Command sirf `npm install`
+// tha, is liye render.yaml wala build step ignore ho gaya aur ./bin/yt-dlp
+// kabhi download hi nahi hui — live par "ytdlp: binary nahi mili" aaya.
+// Is liye server STARTUP par khud check karta hai: binary na ho to GitHub
+// se download karke chmod +x karke --version se verify karta hai.
+// Download fail ho to server phir bhi chalta hai (baaki fallbacks try hote
+// hain), lekin /health mein ytdlp_available:false dikhega — andaza nahi.
 const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const https = require('https');
+
+const YTDLP_URL = process.env.YTDLP_DOWNLOAD_URL ||
+  'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
+const BIN_DIR = path.join(__dirname, '..', 'bin');
+const BIN_PATH = path.join(BIN_DIR, 'yt-dlp');
+
+function runVersion(bin) {
+  return new Promise((resolve, reject) => {
+    execFile(bin, ['--version'], { timeout: 15000 }, (err, out) => {
+      if (err) reject(err); else resolve(String(out || '').trim());
+    });
+  });
+}
+
+// Fast check — sirf maujooda binary ko --version se check karo, download NAHI.
+// /health isko use karta hai taake keep-alive ping kabhi download na trigger kare.
+async function checkYtdlpFast() {
+  const bin = findYtdlp();
+  if (!bin) return { available: false, version: null };
+  try { return { available: true, version: await runVersion(bin) }; }
+  catch { _bin = null; _binChecked = false; return { available: false, version: null }; }
+}
+
+function downloadFile(url, dest, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    if (redirects > 5) return reject(new Error('bohot zyada redirects'));
+    const req = https.get(url, { timeout: 120000, headers: { 'User-Agent': 'zahid-direct-file-api/3.0' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return downloadFile(new URL(res.headers.location, url).toString(), dest, redirects + 1).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error('download HTTP ' + res.statusCode));
+      }
+      const out = fs.createWriteStream(dest, { mode: 0o755 });
+      res.pipe(out);
+      out.on('finish', () => out.close(resolve));
+      out.on('error', reject);
+      res.on('error', reject);
+    });
+    req.on('timeout', () => { req.destroy(new Error('download timeout (120s)')); });
+    req.on('error', reject);
+  });
+}
+
+let _ensurePromise = null;
+let _ensureFailedAt = 0;
+// Runtime self-heal: binary missing/not-executable ho to download karo.
+// Ek dafa fail ho to 10 minute tak dobara try nahi (har request par download
+// ki koshish na ho). Kamiyabi par _binChecked reset hota hai.
+async function ensureYtdlp() {
+  if (_ensurePromise) return _ensurePromise;
+  _ensurePromise = (async () => {
+    const fast = await checkYtdlpFast();
+    if (fast.available) { console.log('[ytdlp] OK, version ' + fast.version); return true; }
+    if (Date.now() - _ensureFailedAt < 10 * 60 * 1000) return false;
+    console.log('[ytdlp] binary nahi mili — GitHub se download kar raha hoon...');
+    try {
+      fs.mkdirSync(BIN_DIR, { recursive: true });
+      const tmp = BIN_PATH + '.tmp-' + process.pid;
+      await downloadFile(YTDLP_URL, tmp);
+      fs.renameSync(tmp, BIN_PATH);
+      fs.chmodSync(BIN_PATH, 0o755);
+      _bin = null; _binChecked = false;
+      const ver = await runVersion(BIN_PATH);
+      _bin = BIN_PATH; _binChecked = true;
+      console.log('[ytdlp] download OK, version ' + ver);
+      return true;
+    } catch (e) {
+      _ensureFailedAt = Date.now();
+      try { fs.unlinkSync(BIN_PATH + '.tmp-' + process.pid); } catch {}
+      console.error('[ytdlp] SELF-HEAL FAIL: ' + (e && e.message ? e.message : e) + ' — baaki fallbacks try honge');
+      return false;
+    }
+  })();
+  const ok = await _ensurePromise;
+  _ensurePromise = null; // agle check ke liye dubara try ho sake (fail par 10-min cooldown lagta hai)
+  return ok;
+}
 
 let _bin = null;
 let _binChecked = false;
@@ -41,16 +130,10 @@ function findYtdlp() {
   return null;
 }
 async function ytdlpAvailable() {
-  const bin = findYtdlp();
-  if (!bin) return false;
-  try {
-    await new Promise((resolve, reject) => {
-      execFile(bin, ['--version'], { timeout: 15000 }, (err, out) => {
-        if (err) reject(err); else resolve(String(out || '').trim());
-      });
-    });
-    return true;
-  } catch { _bin = null; _binChecked = false; return false; }
+  const fast = await checkYtdlpFast();
+  if (fast.available) return true;
+  // Binary missing — runtime self-heal try karo (10-min cooldown ke saath).
+  return ensureYtdlp();
 }
 
 let _ffmpeg = null;
@@ -208,4 +291,4 @@ async function pipeMedia(mediaUrl, kind, res, opts = {}) {
   });
 }
 
-module.exports = { findYtdlp, ytdlpAvailable, hasFfmpeg, getMediaUrl, getInfo, pipeMedia };
+module.exports = { findYtdlp, ytdlpAvailable, hasFfmpeg, getMediaUrl, getInfo, pipeMedia, ensureYtdlp, checkYtdlpFast };

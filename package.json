@@ -1,1 +1,20 @@
-{"dependencies":{"axios":"^1.7.9","cheerio":"^1.0.0","express":"^4.19.2","express-rate-limit":"^7.4.0"},"description":"Render-ready direct-file API — Minato-style: endpoints return the actual file (mp3/mp4), not a JSON link. No API key, no friends' APIs, no hardcoded tokens.","engines":{"node":">=18"},"license":"MIT","main":"index.js","name":"zahid-direct-file-api","scripts":{"start":"node index.js"},"version":"1.0.0"}
+{
+  "dependencies": {
+    "axios": "^1.7.9",
+    "cheerio": "^1.0.0",
+    "express": "^4.19.2",
+    "express-rate-limit": "^7.4.0"
+  },
+  "description": "Render-ready direct-file API \u2014 Minato-style: endpoints return the actual file (mp3/mp4), not a JSON link. No API key, no friends' APIs, no hardcoded tokens.",
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "main": "index.js",
+  "name": "zahid-direct-file-api",
+  "scripts": {
+    "start": "node index.js",
+    "postinstall": "node scripts/setup-ytdlp.js"
+  },
+  "version": "1.0.1"
+}

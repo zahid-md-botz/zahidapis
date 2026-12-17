@@ -22,7 +22,7 @@ const { streamUrl, bestAudioFormat, bestVideoFormat } = require('./src/proxy');
 const { searchMusic, probePlayer } = require('./src/ytmusic');
 const { snapyt } = require('./src/snapyt');
 const { tikwm } = require('./src/fallbacks');
-const { getMediaUrl, getInfo, pipeMedia, ytdlpAvailable, hasFfmpeg } = require('./src/ytdlp');
+const { getMediaUrl, getInfo, pipeMedia, ytdlpAvailable, hasFfmpeg, ensureYtdlp, checkYtdlpFast } = require('./src/ytdlp');
 
 process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err && err.message ? err.message : err));
 process.on('uncaughtException', (err) => console.error('[uncaughtException]', err && err.message ? err.message : err));
@@ -39,7 +39,13 @@ app.use('/api', apiLimiter);
 app.get('/', (req, res) => res.json({ status: true, creator: 'ZAIDI', service: 'zahid-direct-file-api',
   endpoints: ['/health', '/api/ytmp3?q=|url=', '/api/tiktok?url=', '/api/download?url=', '/api/proxy?url='],
   note: 'Direct file, Minato-style. No API key.' }));
-app.get('/health', (req, res) => res.json({ status: true, ok: true, uptime_seconds: Math.round(process.uptime()), time: new Date().toISOString() }));
+app.get('/health', async (req, res) => {
+  // Fast check only — keep-alive ping kabhi binary download trigger na kare.
+  const ytdlp = await checkYtdlpFast();
+  const ffmpeg = await hasFfmpeg();
+  res.json({ status: true, ok: true, uptime_seconds: Math.round(process.uptime()), time: new Date().toISOString(),
+    ytdlp_available: ytdlp.available, ytdlp_version: ytdlp.version, ffmpeg_available: ffmpeg });
+});
 
 // --- resolve a query or URL to a YouTube videoId + title ---
 async function resolveYouTube(q, url) {
@@ -209,4 +215,16 @@ app.get('/api/proxy', async (req, res) => {
 });
 
 app.use((req, res) => fail(res, 404, 'Endpoint nahi mila'));
-app.listen(PORT, () => console.log(`zahid-direct-file-api listening on :${PORT}`));
+
+// v3: startup par binary self-heal — binary na ho to GitHub se download karo,
+// phir hi listen karo. Download fail ho to bhi server chalta hai (fallbacks
+// try honge), lekin log mein saaf likha hoga.
+(async () => {
+  try {
+    const ok = await ensureYtdlp();
+    console.log('[startup] yt-dlp available: ' + ok + ', ffmpeg available: ' + (await hasFfmpeg()));
+  } catch (e) {
+    console.error('[startup] yt-dlp self-heal error: ' + (e && e.message ? e.message : e));
+  }
+  app.listen(PORT, () => console.log(`zahid-direct-file-api listening on :${PORT}`));
+})();

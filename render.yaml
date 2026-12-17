@@ -6,7 +6,21 @@ services:
     # yt-dlp standalone binary download karo (Render Node image mein yt-dlp
     # pehle se nahi hota) + ffmpeg try karo (REAL mp3 ke liye; na mila to
     # service m4a deti hai — build fail nahi hogi, `|| true` ki wajah se).
-    buildCommand: mkdir -p bin && curl -sL --max-time 120 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o bin/yt-dlp && chmod +x bin/yt-dlp && (apt-get update -qq && apt-get install -y -qq ffmpeg || true) && npm install
+    # Build ke end par `./bin/yt-dlp --version` se verify bhi hota hai.
+    #
+    # !!! ZAROORI — MANUAL DEPLOY WARNING !!!
+    # Render Dashboard mein "Manual Deploy" / service settings mein jo
+    # Build Command likha hai, wo render.yaml ko OVERRIDE kar deta hai.
+    # Agar dashboard mein Build Command sirf `npm install` hai to ye build
+    # step kabhi nahi chalega aur binary kabhi download nahi hogi (v2 mein
+    # yahi hua tha — live par "ytdlp: binary nahi mili" aaya tha).
+    # Is liye dashboard mein Build Command EXACT yahi set karo:
+    #   mkdir -p bin && curl -fsSL --max-time 120 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o bin/yt-dlp && chmod +x bin/yt-dlp && ./bin/yt-dlp --version && (apt-get update -qq && apt-get install -y -qq ffmpeg || true) && npm install
+    # Start Command EXACT:
+    #   node index.js
+    # Backup: binary phir bhi na ho to server STARTUP par khud download
+    # karta hai (src/ytdlp.js ensureYtdlp) — v3 self-heal.
+    buildCommand: mkdir -p bin && curl -fsSL --max-time 120 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o bin/yt-dlp && chmod +x bin/yt-dlp && ./bin/yt-dlp --version && (apt-get update -qq && apt-get install -y -qq ffmpeg || true) && npm install
     startCommand: node index.js
     envVars:
       - key: NODE_ENV

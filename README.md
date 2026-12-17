@@ -1,7 +1,45 @@
-# ZAHID Direct-File API — Render backend (FIXED v2)
+# ZAHID Direct-File API — Render backend (FIXED v3)
 
 Minato-style: endpoint **seedhi file deta hai** (mp3 / mp4), JSON link nahi.
 No API key (free — Zahid ka faisla). No friends' APIs. No hardcoded tokens.
+
+## Kya theek hua (v3) — binary GUARANTEED
+
+v2 live par fail hua: `/health` 200 tha, lekin `/api/ytmp3?q=afsos` 502 —
+`ytdlp: binary nahi mili`. Wajah: Render Dashboard se manual deploy mein
+Build Command sirf `npm install` tha, is liye `render.yaml` wala build step
+ignore ho gaya aur `./bin/yt-dlp` kabhi download hi nahi hui.
+
+v3 mein binary sirf build-time par nahi, **runtime par bhi pakki** hai:
+1. **Startup self-heal (`src/ytdlp.js` `ensureYtdlp`)** — server start hote
+   hi check karta hai: binary na ho / executable na ho to GitHub releases se
+   download karke `chmod +x` karke `--version` se verify karta hai. Download
+   fail ho to server phir bhi chalta hai (baaki fallbacks try honge), lekin
+   log mein saaf likha hoga aur `/health` mein `ytdlp_available:false` dikhega.
+   Fail ke baad 10 minute tak dobara download try nahi hoti (har request par
+   download ki koshish na ho). Koi request bhi binary missing hone par
+   self-heal try karti hai.
+2. **`render.yaml` build step bhi rakha hai** — aur build ke end par
+   `./bin/yt-dlp --version` se verify hota hai.
+3. **`/health` mein binary status** — `{ok, ytdlp_available, ytdlp_version,
+   ffmpeg_available}` — andaze se nahi, live status dikhta hai.
+
+## Render Dashboard settings — EXACT (manual deploy ke liye lazmi)
+
+Dashboard mein jo Build Command likha hai, wo `render.yaml` ko **override**
+kar deta hai. Is liye ye EXACT set karo, warna v2 wala masla dobara hoga:
+
+- **Build Command:**
+  ```
+  mkdir -p bin && curl -fsSL --max-time 120 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o bin/yt-dlp && chmod +x bin/yt-dlp && ./bin/yt-dlp --version && (apt-get update -qq && apt-get install -y -qq ffmpeg || true) && npm install
+  ```
+- **Start Command:**
+  ```
+  node index.js
+  ```
+- **Plan:** Free
+- **Env vars:** koi secret zaroori nahi. `YTDLP_PATH=./bin/yt-dlp` pehle se
+  `render.yaml` mein hai.
 
 ## Kya theek hua (v2) — kyun sab 502 de raha tha
 
@@ -74,17 +112,22 @@ kabhi IP-locked googlevideo link nahi.
 
 Render GitHub `main` se **auto-deploy** karta hai — naya code push karte hi
 Render khud redeploy kar dega, dobara setup karne ki zaroorat nahi.
+**Lekin:** agar service Dashboard se manual deploy ki hui hai to uske
+settings mein Build Command check karo — upar wala EXACT Build Command set
+karo, warna `render.yaml` ignore ho jayega (v2 mein yahi hua tha).
 
 1. Ye folder GitHub repo mein dalo — **`.env` kabhi mat dalo**.
 2. Render → New → Web Service → repo connect karo.
    Ya `render.yaml` se Blueprint deploy karo (Render Dashboard → Blueprints).
-3. Build: `mkdir -p bin && curl ... yt-dlp ... && (apt-get install ffmpeg || true) && npm install`
-   (ye `render.yaml` mein pehle se hai) · Start: `node index.js` · Plan: **Free**
+3. Build / Start: upar **"Render Dashboard settings — EXACT"** wala hissa dekho.
+   Plan: **Free**
 4. Env vars: koi secret zaroori nahi. `YTDLP_PATH=./bin/yt-dlp` pehle se
    `render.yaml` mein hai. Captcha token kabhi chahiye ho to Render dashboard
    mein env var banao — code mein kabhi mat likho.
 5. Deploy ke baad URL milega, jaise `https://zahidapi.onrender.com` — us par
-   `/health` aur `/api/ytmp3?q=kesariya` test karo.
+   `/health` test karo: `ytdlp_available` **true** hona chahiye. Agar false ho
+   to Build Command check karo (upar wala hissa), phir `/api/ytmp3?q=kesariya`
+   test karo.
 
 ## Keep-alive ping — BAAD mein (abhi nahi)
 
@@ -101,10 +144,10 @@ wala public endpoint key ke saath** do, Render wala nahi.
 
 ```bash
 npm install
-# yt-dlp binary (Render build khud download karta hai; local test ke liye):
-#   YTDLP_PATH=/path/to/yt-dlp npm start
-npm start
-curl -s localhost:3000/health
+# v3 self-heal test: binary delete karke start karo — server khud download karega:
+rm -rf bin
+npm start   # log mein "[ytdlp] download OK" aana chahiye
+curl -s localhost:3000/health   # ytdlp_available:true hona chahiye
 curl -o test.mp3 "localhost:3000/api/ytmp3?q=kesariya"
 curl -o test.mp4 "localhost:3000/api/tiktok?url=https://www.tiktok.com/@abcnews/video/7629844827114425630"
 ```
