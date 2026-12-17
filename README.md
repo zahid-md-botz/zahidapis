@@ -1,7 +1,15 @@
 # ZAHID Direct-File API — Render backend (FIXED v3)
 
 Minato-style: endpoint **seedhi file deta hai** (mp3 / mp4), JSON link nahi.
-No API key (free — Zahid ka faisla). No friends' APIs. No hardcoded tokens.
+No API key (free — Zahid ka faisla). No hardcoded tokens.
+
+**STANDING RULE (Zahid, 2026-12-17): KISI AUR KI API CALL NAHI** — agar
+uski API down ho gayi to hamara system toot jayega. Sirf bheje gaye
+scrapers (KumpulanScraper zip) se downloader PLATFORMS ko scrape karo:
+omdown.site, y2mate, getdl, SnapYT. Koi Lodearink, koi Minato, koi
+friends' API nahi. Direct YouTube bhi nahi — yt-dlp sirf AAKHRI fallback
+hai (local engine). Har call scraping system se file deti hai: download
+link / download URL / direct file — WhatsApp bot mein use ho sake.
 
 ## Kya theek hua (v3) — binary GUARANTEED
 
@@ -51,33 +59,40 @@ Pehle version mein sab download endpoints 502 dete the:
 - **tikwm** — fake test URL par fail hota tha; asli TikTok URL par chal raha hai.
 
 Fix:
-1. **yt-dlp PRIMARY engine hai** — Render build standalone `yt-dlp` binary
-   download karta hai (`./bin/yt-dlp`). yt-dlp SABR/cipher/PO-token khud
-   sambhalta hai, default client rotation ke saath. File yt-dlp khud download
-   karke pipe karta hai — download aur serve ek hi server/IP se, is liye
-   IP-lock ka sawal hi nahi. ffmpeg ho to **REAL mp3**, na ho to m4a.
+1. **Platform scrapes PRIMARY hain** — omdown.site, y2mate, getdl
+   (src/platforms/, KumpulanScraper zip se port). yt-dlp ab AAKHRI
+   fallback hai (local engine): file yt-dlp khud download karke pipe karta
+   hai — download aur serve ek hi server/IP se, is liye IP-lock ka sawal
+   hi nahi. ffmpeg ho to **REAL mp3**, na ho to m4a.
 2. **Browser-feel (`src/browser.js`) har source par** — rotated desktop
    Chrome User-Agent, Sec-CH-UA / Sec-Fetch-* headers, Referer/Origin,
    session cookie jar (pehle homepage, phir API call), keep-alive connections,
-   request jitter. Sirf ek source par nahi — SnapYT, YT Music, tikwm, sab par.
+   request jitter. Sirf ek source par nahi — SnapYT, omdown, y2mate, getdl,
+   sab par.
 3. **Challenge handling** — hCaptcha / Turnstile / Cloudflare challenge page
    mile to source ko skip karke agle fallback par jao. Captcha token kabhi
    code mein hardcode nahi — sirf env var (`HCAPTCHA_TOKEN` /
    `TURNSTILE_TOKEN`, `.env.example` dekho).
-4. **Dead sources hata diye** — videodownloadertools (quota dead), y2mate
-   (site api key nahi deti, live fail). Unki jagah yt-dlp generic fallback hai.
+4. **Dead / hataye gaye sources** — videodownloadertools (quota dead),
+   Lodearink omdown-wrap (teesri party ki API — rule ke khilaf, hata di),
+   tikwm API (teesri party ki API), YT Music probe (direct YouTube).
 5. **Render IP masla nahi hai** — dost ki site bhi Render par thi aur chalti
    thi; masla request fingerprint ka tha, is liye fingerprint theek kiya hai,
    IP change karne ki koshish nahi ki.
 
 ## Lodearink / Minato se kya seekha (public capture, 2026-12-16)
 
+- **Lodearink / Minato se kya seekha (public capture, 2026-12-16/17)**
+
 - **Lodearink `/aio` (keyless, live 200)** — YouTube aur TikTok dono par
   chalti hai, ~4–6 second mein jawab. Uske saare download links
   `www.omdown.site/api/media/stream?token=...` hote hain — matlab Lodearink
   khud YouTube scrape nahi karta, wo **omdown.site ko wrap karta hai**.
-  Omdown ki stream link is VM se 403 deti hai (datacenter IP + session),
-  is liye omdown ko apna source banana bekar hai.
+  Omdown ki stream link is VM se 403 deti hai ("strictly locked to the
+  original requester IP") — **is liye /aio token URL ko seedha kholna
+  bekar hai. Hamari service Lodearink ko call NAHI karti (standing rule)
+  — hum omdown.site ko KHUD scrape karte hain (`src/platforms/omdown.js`),
+  apni cookie jar + IP se, aur file apne origin se dete hain.
 - **Minato** — homepage aur `/api/endpoints` public hain (114 endpoints ki
   list milti hai, docs ke saath). Download endpoints (`/api/download/*`)
   **key mangte hain (401)** — key dhoondne ki koshish nahi ki, is liye unka
@@ -91,6 +106,11 @@ Fix:
 |---|---|
 | `GET /health` | `{ok:true}` — keep-alive ping ka target |
 | `GET /api/ytmp3?q=<song>` ya `?url=<yt link>` | Direct **MP3 file** (ffmpeg ho to real mp3, warna m4a) |
+| `GET /api/ytdownloader?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | **YT Downloader** — poori chain (omdown → y2mate → getdl → SnapYT → yt-dlp LAST), MP3 + MP4 |
+| `GET /api/omdown?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | omdown.site scrape (MP3 320kbps + video 1080p–144p) |
+| `GET /api/y2mate?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | y2mate (y2-mate.sc) converter (MP3 + MP4) |
+| `GET /api/getdl?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | getdl.space scrape (MP3 via ffmpeg + MP4) |
+| `GET /api/snapyt?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | SnapYT scrape (MP3 + MP4) — Cloudflare challenge aksar rokta hai |
 | `GET /api/tiktok?url=<tiktok link>` | Direct **no-watermark MP4** |
 | `GET /api/download?url=<link>&type=video\|audio` | Universal direct file (YouTube / TikTok / IG / FB) |
 | `GET /api/proxy?url=<file url>` | Generic stream proxy — Range support, disk par kuch save nahi |
@@ -101,7 +121,60 @@ Har file endpoint par `?json=1` lagao to file ki jagah metadata milega —
 `file` field mein **hamare apne server ki** `/api/proxy?id=...` link hogi,
 kabhi IP-locked googlevideo link nahi.
 
-## Cinemind proxy (GZMovieBox)
+## Named platform endpoints (2026-12-17)
+
+Har platform ka **alag endpoint, uske naam ke hisab se** — sab MP3 + MP4
+dete hain (`?type=mp3|mp4`, default `mp3`), params `?q=<song name>` ya
+`?url=<YouTube URL>`, `&json=1` metadata ke liye. JSON shape wahi hai jo
+`/api/ytmp3` ka hai (`title, video_id, url, format, filename, source` =
+platform ka naam, `download_url`/`stream_url`/`file` = **is endpoint ki
+APNI file-mode URL**, raw upstream link kabhi nahi). Bina `?json=1` ke
+endpoint asal file deta hai. Galat `?type=` (mp3/mp4 ke ilawa) par 400.
+
+| Endpoint | Platform | MP3 | MP4 |
+|---|---|---|---|
+| `GET /api/omdown?q=\|url=&type=mp3\|mp4` | omdown.site (direct scrape) | ✅ 320kbps | ✅ 1080p–144p |
+| `GET /api/y2mate?q=\|url=&type=mp3\|mp4` | y2mate (y2-mate.sc converter) | ✅ | ✅ |
+| `GET /api/getdl?q=\|url=&type=mp3\|mp4` | getdl.space (direct scrape) | ✅ (ffmpeg se) | ✅ |
+| `GET /api/snapyt?q=\|url=&type=mp3\|mp4` | SnapYT (platform scrape) | ✅ | ✅ |
+| `GET /api/ytdownloader?q=\|url=&type=mp3\|mp4` | **Full chain: omdown → y2mate → getdl → SnapYT → yt-dlp (LAST)** | ✅ | ✅ |
+
+`/api/ytdownloader` hi asal **YT Downloader** hai — ek request par poori
+chain try hoti hai, jo platform pehle file de de usi ka `source` JSON mein
+aata hai. Named endpoint (jaise `/api/y2mate`) sirf apna ek platform try
+karta hai — wo fail ho to 502 deta hai, doosre platform par nahi jata.
+
+## Platform scrapes — YouTube MP3/video ka chain (2026-12-17, STANDING RULE)
+
+Kisi aur ki API call nahi hoti — har source ek downloader PLATFORM ki
+website ko seedha scrape karta hai (KumpulanScraper zip se port,
+`src/platforms/`). Chain (ytmp3):
+
+1. **omdown.site** (`src/platforms/omdown.js`) — GET /en (om_sec cookie),
+   POST /en/ `Next-Action: <resolveMediaAction>` body `[url, platform,
+   locale]` → formats (video 1080p..144p, **audio MP3 320kbps**). Stream URL
+   cookie+IP locked hoti hai — file resolve wali hi jar se isi server se
+   fetch hoti hai. Action ID bundle se discover hoti hai (current:
+   `70b6099d...`; purani Oct-2026 ID 404 deti hai). Zip wala
+   activateSession/signed-payload flow AB khatam hai — ab seedha URL string
+   jata hai.
+2. **y2mate** (`src/platforms/y2mate.js`) — site ab `y2-mate.sc` (gs 301).
+   Homepage → y2mate.js (eta host) + apiKey (obfuscated: reverse + atob →
+   `y2mate_...`) → auth → init → convert → poll progressURL → downloadURL
+   (signed, coccoo.etacloud.org). Eta API ko browser headers (Referer/
+   Origin) chahiye — bina headers ke nginx 403.
+3. **getdl.space** (`src/platforms/getdl.js`) — GET /api/session →
+   `{challenge}` (challenge hi sessionId hai) → POST /api/download →
+   `result.formats[]`. YouTube ke liye 2 formats, dono ka downloadUrl EK
+   HI mp4 file hai (itag 18) — audio ke liye ffmpeg se MP3 banti hai
+   (`src/proxy.js` streamToMp3); bina ffmpeg ke mp4 hi serve hoti hai.
+4. **SnapYT** (`src/platforms/snapyt.js`) — platform scrape, Cloudflare challenge
+   aksar rokta hai, is liye aakhri platform.
+5. **yt-dlp** (LAST) — local engine fallback; Render par YouTube bot-check
+   par fail hota hai.
+
+Research note (inhein CALL nahi karte — sirf seekha gaya tareeqa apnaya
+hai: khud scrape karo, file apne origin se do):
 
 `https://proxy.cinemind.name.ng` — range-aware media proxy, **sirf MovieBox
 ki stream/download URLs ke liye**. Hamari service isko wrap karti hai:
@@ -116,14 +189,19 @@ invent nahi karti. Is liye YouTube/TikTok/IG ke liye Cinemind kaam nahi
 karega; wo sirf MovieBox media URLs ke liye hai. Asli MovieBox URL se live
 test abhi baaki hai — wo URL sirf Zahid de sakta hai.
 
-## Sources (fallback chain, apni scraping)
+## Sources (fallback chain, apni scraping — koi teesri party ki API nahi)
 
-- **YouTube MP3/video:** 1) **yt-dlp** (primary) 2) YouTube Music InnerTube
-  player probe (IOS → WEB_REMIX → ANDROID_VR, browser-feel) 3) SnapYT (aakhri)
-- **TikTok:** 1) tikwm.com free API (browser-feel) 2) **yt-dlp** TikTok
+- **YouTube MP3:** 1) **omdown** (direct scrape, MP3 320kbps) 2) **y2mate**
+  (converter, MP3) 3) **getdl** (mp4 -> ffmpeg MP3) 4) **SnapYT**
+  5) **yt-dlp** (LAST, local engine)
+- **YouTube video:** 1) **omdown** (video 720p) 2) **y2mate** (MP4)
+  3) **getdl** (video MP4) 4) **yt-dlp** (LAST)
+- **TikTok:** **yt-dlp** TikTok (tikwm API hata di — teesri party ki API)
 - **IG / FB / generic:** **yt-dlp** getInfo + proxy stream
-- **Dost ki APIs (Lodearink / nepcoder / zukoxmd) hata di gayi hain** — koi
-  friend API use nahi hoti.
+- **Hata diye gaye (rule ke khilaf ya dead):** Lodearink omdown-wrap
+  (teesri party ki API — `src/omdown.js` delete), tikwm API, YT Music probe
+  (direct YouTube), videodownloadertools (quota dead), Minato / nepcoder /
+  zukoxmd (friends' APIs — kabhi use nahi hote).
 
 ## Render par deploy (free) — redeploy note
 
@@ -174,7 +252,9 @@ curl -o test.mp4 "localhost:3000/api/tiktok?url=https://www.tiktok.com/@abcnews/
 - Rate limit: 60 req/min per IP.
 - Metadata cache: 1–6 ghante (sirf metadata, file bytes kabhi cache/disk par nahi).
 - Render free: 512 MB RAM, sleep after 15 min idle — keep-alive ping baad mein lagayenge (Vercel system, alag step).
-- SnapYT Cloudflare challenge deta hai — wo aakhri fallback hai, us par
-  bharosa mat karo. y2mate aur videodownloadertools dead hain, hata diye gaye.
+- SnapYT Cloudflare challenge deta hai — wo platform chain mein aakhri hai,
+  us par bharosa mat karo. videodownloadertools dead hai (quota khatam).
 - yt-dlp ko Node JS runtime chahiye (`--js-runtimes node`) — Render par Node
   pehle se hai, Deno ki zaroorat nahi.
+- Search (`?q=`) yt-dlp ytsearch se resolve hoti hai (local engine) — Render
+  par bot-check par fail ho sakti hai; us surat mein `?url=` seedha do.

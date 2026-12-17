@@ -291,4 +291,19 @@ async function pipeMedia(mediaUrl, kind, res, opts = {}) {
   });
 }
 
-module.exports = { findYtdlp, ytdlpAvailable, hasFfmpeg, getMediaUrl, getInfo, pipeMedia, ensureYtdlp, checkYtdlpFast };
+// Search (q=) ka resolver — yt-dlp ytsearch (LOCAL engine, kisi aur ki
+// API nahi). YouTube Music search API yahan se HATA diya gaya hai (direct
+// YouTube hit — Zahid ka rule: platforms scrape karo, YouTube ko seedha
+// mat chhedo). Render par yt-dlp search bhi bot-check par fail ho sakta
+// hai — us surat mein ?url= seedha do (platform chain URL se chalti hai).
+async function searchYtdlp(query) {
+  // --flat-playlist LAZMI: bina iske -J har video ke saare formats deta
+  // hai (~200KB+), stdout cap par truncate hota hai aur JSON.parse fail
+  // hota hai ("Unterminated string"). Flat mein sirf id/title aate hain.
+  const { stdout } = await runYtdlp([...BASE_ARGS, '-J', '--flat-playlist', `ytsearch5:${query}`], 90000);
+  const data = JSON.parse(stdout);
+  const entries = (data.entries || []).filter((e) => e && e.id && e.title);
+  return entries.slice(0, 5).map((e) => ({ videoId: e.id, title: e.title, url: `https://www.youtube.com/watch?v=${e.id}` }));
+}
+
+module.exports = { findYtdlp, ytdlpAvailable, hasFfmpeg, getMediaUrl, getInfo, pipeMedia, ensureYtdlp, checkYtdlpFast, searchYtdlp };

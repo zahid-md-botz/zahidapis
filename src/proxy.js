@@ -15,11 +15,12 @@ async function streamUrl(req, res, rawUrl, opts = {}) {
   await assertPublicUrl(rawUrl);
   // Browser-feel upstream fetch: rotated UA + full headers, keep-alive.
   // Accept-Encoding: identity — stream ko gzip nahi karna, warna bytes kharab.
+  // opts.headers: platform-specific headers (jaise omdown ki om_sec cookie).
   const headers = Object.assign(browserHeaders({ referer: referer || 'https://www.youtube.com/' }), {
     'User-Agent': randomUA(),
     Accept: '*/*',
     'Accept-Encoding': 'identity',
-  });
+  }, opts.headers || {});
   if (req.headers.range) headers.Range = req.headers.range;
 
   let upstream;
@@ -68,4 +69,66 @@ function bestVideoFormat(formats, wantHeight = 720) {
   pool.sort((a, b) => Math.abs((a.height || 0) - wantHeight) - Math.abs((b.height || 0) - wantHeight));
   return pool[0] || null;
 }
-module.exports = { streamUrl, bestAudioFormat, bestVideoFormat, BLOCKED_HOSTS };
+// Upstream file (jaise getdl ki mp4) ko ffmpeg se MP3 mein badal kar client
+// ko stream karo. Bina ffmpeg ke throw karta hai — caller phir file ko
+// jaisi hai waisi serve kare (format mp4). Koi disk use nahi.
+const { spawn } = require('child_process');
+async function streamToMp3(req, res, rawUrl, opts = {}) {
+  const { filename } = opts;
+  await assertPublicUrl(rawUrl);
+  const ffmpegBin = process.env.FFMPEG_PATH || 'ffmpeg';
+  try {
+    await new Promise((resolve, reject) => {
+      const { execFile } = require('child_process');
+      execFile(ffmpegBin, ['-version'], { timeout: 10000 }, (err) => (err ? reject(err) : resolve()));
+    });
+  } catch { throw new Error('ffmpeg nahi mila — mp3 convert nahi ho sakta'); }
+  const headers = Object.assign(browserHeaders({}), {
+    'User-Agent': randomUA(), Accept: '*/*', 'Accept-Encoding': 'identity',
+  }, opts.headers || {});
+  let upstream;
+  try {
+    upstream = await axios.get(rawUrl, {
+      headers, responseType: 'stream', timeout: 120000, maxRedirects: 5,
+      httpAgent, httpsAgent, validateStatus: (s) => (s >= 200 && s < 300) || s === 206,
+    });
+  } catch (e) {
+    const status = e && e.response && e.response.status;
+    if (status === 403 || status === 503) throw new ChallengeError('proxy-upstream', 'http-' + status + '-blocked', status);
+    throw e;
+  }
+  const ct = String(upstream.headers['content-type'] || '');
+  if (!/^(audio|video)\//i.test(ct) && !/octet-stream/i.test(ct)) {
+    let body = '';
+    try { body = await new Promise((resolve) => { let b = ''; upstream.data.on('data', (d) => { b += d.toString(); if (b.length > 2000) { try { upstream.data.destroy(); } catch {} resolve(b); } }); upstream.data.on('end', () => resolve(b)); upstream.data.on('error', () => resolve(b)); }); } catch {}
+    throw new Error('convert: media nahi mili (content-type ' + (ct || 'unknown') + ')' + (body ? ' — ' + body.trim().slice(0, 200) : ''));
+  }
+  const ff = spawn(ffmpegBin, ['-v', 'error', '-i', 'pipe:0', '-vn', '-c:a', 'libmp3lame', '-q:a', '2', '-f', 'mp3', 'pipe:1'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let errBuf = '';
+  ff.stderr.on('data', (d) => { errBuf += d.toString(); if (errBuf.length > 2000) errBuf = errBuf.slice(-2000); });
+  return new Promise((resolve, reject) => {
+    let sent = false;
+    const timer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch {} try { upstream.data.destroy(); } catch {} if (!sent) reject(new Error('convert timeout')); }, 180000);
+    ff.stdout.on('data', (chunk) => {
+      if (!sent) {
+        sent = true;
+        res.status(200);
+        res.setHeader('Content-Type', 'audio/mpeg');
+        if (filename) res.setHeader('Content-Disposition', `attachment; filename="${String(filename).replace(/"/g, '')}"`);
+        res.setHeader('Cache-Control', 'no-store');
+      }
+      if (!res.write(chunk)) ff.stdout.pause();
+    });
+    res.on('drain', () => { try { ff.stdout.resume(); } catch {} });
+    ff.on('error', () => { clearTimeout(timer); if (!sent) reject(new Error('ffmpeg spawn fail')); });
+    ff.on('close', (code) => {
+      clearTimeout(timer);
+      if (!sent) reject(new Error('ffmpeg exit ' + code + ': ' + errBuf.trim().slice(-200)));
+      else { try { res.end(); } catch {} resolve(); }
+    });
+    upstream.data.on('error', () => { try { ff.stdin.end(); } catch {} });
+    upstream.data.pipe(ff.stdin);
+    res.on('close', () => { try { ff.kill('SIGKILL'); } catch {} try { upstream.data.destroy(); } catch {} });
+  });
+}
+module.exports = { streamUrl, streamToMp3, bestAudioFormat, bestVideoFormat, BLOCKED_HOSTS };
