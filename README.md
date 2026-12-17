@@ -106,21 +106,70 @@ Fix:
 |---|---|
 | `GET /health` | `{ok:true}` — keep-alive ping ka target |
 | `GET /api/ytmp3?q=<song>` ya `?url=<yt link>` | Direct **MP3 file** (ffmpeg ho to real mp3, warna m4a) |
-| `GET /api/ytdownloader?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | **YT Downloader** — poori chain (omdown → y2mate → getdl → ytdownloader.tech → SnapYT → yt-dlp LAST), MP3 + MP4 |
+| `GET /api/ytdownloader?q=<song>` ya `?url=<link>&type=mp3\|mp4` | **YT Downloader** — poori chain (omdown → y2mate → getdl → ytdownloader.tech → SnapYT → yt-dlp LAST), MP3 + MP4. `?url=` kisi bhi platform ki link ho sakti hai (YouTube nahi ho to universal downloader par jati hai). Bari file passthrough hoti hai (neeche dekho) |
 | `GET /api/omdown?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | omdown.site scrape (MP3 320kbps + video 1080p–144p) |
 | `GET /api/y2mate?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | y2mate (y2-mate.sc) converter (MP3 + MP4) |
 | `GET /api/getdl?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | getdl.space scrape (MP3 via ffmpeg + MP4) |
 | `GET /api/ytdl?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | ytdownloader.tech scrape (MP3 via ffmpeg + MP4) — file URLs portable hain |
 | `GET /api/snapyt?q=<song>` ya `?url=<yt link>&type=mp3\|mp4` | SnapYT scrape (MP3 + MP4) — Cloudflare challenge aksar rokta hai |
 | `GET /api/tiktok?url=<tiktok link>` | Direct **no-watermark MP4** |
-| `GET /api/download?url=<link>&type=video\|audio` | Universal direct file (YouTube / TikTok / IG / FB) |
-| `GET /api/proxy?url=<file url>` | Generic stream proxy — Range support, disk par kuch save nahi |
+| `GET /api/download?url=<link>&type=video\|audio` | Universal direct file — **YouTube / TikTok / Instagram / Facebook / X + 1000+ sites (yt-dlp)**. YouTube video chain: omdown → y2mate → getdl → ytdownloader.tech → yt-dlp. Ek hi `?url=` param, platform auto-detect hoti hai |
+| `GET /api/proxy?url=<file url>` | Stream proxy — **passthrough** (pehla byte turant, koi poori file buffer nahi), inline play, Range forward hota hai |
 | `GET /api/cinemind?url=<moviebox media url>` | Cinemind (GZMovieBox) proxy se stream — **sirf MovieBox URLs** |
 | `GET /api/cinemind-download?url=<moviebox media url>&name=Movie&quality=720p` | Cinemind proxy se download, attachment filename ke saath |
 
 Har file endpoint par `?json=1` lagao to file ki jagah metadata milega —
-`file` field mein **hamare apne server ki** `/api/proxy?id=...` link hogi,
-kabhi IP-locked googlevideo link nahi.
+`download_url` (hamari file-mode URL — click karte hi downloading) aur
+`stream_url` (hamari proxy token URL — click karte hi browser mein play)
+dono **is server ki apni URLs** hoti hain, raw upstream link kabhi nahi.
+JSON mein `duration_seconds`, `size_bytes` (video, jab maloom ho) aur bari
+file par `passthrough: true` bhi aata hai.
+
+## Bari files — passthrough (2026-12-17)
+
+2.5 ghante ki video pehle fetch nahi hoti thi: file mode poori file
+buffer/convert karta tha (temp file + ffmpeg, convert timeout 180s).
+Ab **bari file** (video `size_bytes` > 100 MB ya duration > 30 min)
+**passthrough** stream hoti hai — ytdownloader.tech ki signed file URL
+portable hai (doosri IP se verify: audio 200, video 200), is liye Render
+par kuch buffer/convert nahi hota: pehla byte ~1–2 second mein, baaki
+user ki apni internet speed se download/stream hoti hai. Lambi audio
+(>30 min) MP3 convert ke bajaye **asal m4a** passthrough hoti hai
+(format imaandari se `m4a` bataya jata hai). Chhoti files pehle jaisi hi —
+buffered, Content-Length + Range (206) ke saath.
+
+**Had (threshold):** video 100 MB, audio 30 min. Chhoti files par koi
+farq nahi — wo buffered hi milti hain (Download Manager ke liye).
+
+## Streaming — passthrough, pehla byte turant (2026-12-17)
+
+Chhote 2–4 MB gaane bhi stream mein der lagate the: `/api/proxy` pehle
+poori file buffer karta tha (3 MB par bhi 10+ second, pehla byte tab
+milta tha jab file poori download ho jati thi). Ab `/api/proxy`
+**passthrough** stream karta hai (`streamUrl`): pehla byte turant,
+browser player foran chalta hai. Sahi `Content-Type`, inline disposition,
+upstream `Content-Length` / `Range` mile to forward hote hain.
+ytdownloader.tech Range ignore karta hai (200 + poori file) — browser
+phir bhi progressive play karta hai (moov/faststart aage hota hai).
+Video MP4 fragmented-mp4 hoti hai (`frag_keyframe+empty_moov`, yt-dlp
+pipe) ya faststart remux (ytdownloader.tech) — seek/stream dono chalte
+hain. JSON ki `stream_url` hamesha proxy token hoti hai (inline), kabhi
+file-mode URL nahi (wo attachment hoti hai — pehle wahi bug tha).
+
+## Dosre platforms — kaun kya karta hai (2026-12-17, live verify)
+
+- **ytdownloader.tech = SIRF YouTube.** TikTok, Instagram, Facebook ki
+  URL par resolve seedha kehta hai: "That does not look like a YouTube
+  video link." (Teeno platforms live test kiye.) Is liye YouTube ke
+  ilawa har platform **yt-dlp** se hota hai (local engine, 1000+ sites).
+- **Ek hi `?url=` param:** `/api/ytdownloader`, `/api/ytmp3` aur named
+  endpoints par koi bhi platform ki URL do — YouTube nahi ho to request
+  **307 redirect** se `/api/download` par jati hai (type + json flag
+  saath jate hain). `?q=` sirf YouTube search ke liye hai (yt-dlp
+  ytsearch se).
+- **TikTok:** `/api/tiktok?url=` ya `/api/download?url=` (yt-dlp,
+  no-watermark MP4). **Instagram / Facebook / X / generic:**
+  `/api/download?url=&type=video|audio` (yt-dlp).
 
 ## Named platform endpoints (2026-12-17)
 
@@ -241,12 +290,24 @@ karo, warna `render.yaml` ignore ho jayega (v2 mein yahi hua tha).
    to Build Command check karo (upar wala hissa), phir `/api/ytmp3?q=kesariya`
    test karo.
 
-## Keep-alive ping — BAAD mein (abhi nahi)
+## Keep-alive ping — LAGA HUA (2026-12-17)
 
 Render free plan 15 minute idle ke baad so jata hai. Is liye `/health`
-endpoint rakha hai — baad mein Vercel se har 10 minute mein isko ping
-karne ka system banayenge. Abhi sirf Render wala setup hai, Vercel ping
-wala system is zip mein nahi hai.
+endpoint hai — **har 10 minute mein ping** hota hai, Render zinda rehta
+hai. Tafseel `keep-alive/README-KEEP-ALIVE.md` mein hai. Mukhtasar:
+
+1. **GitHub Actions (RECOMMENDED, free)** — `.github/workflows/keep-alive.yml`
+   repo mein hai: har 10 minute mein `curl https://zahidapi.onrender.com/health`
+   karta hai. GitHub repo public hai, Actions free hain, koi Vercel Pro
+   nahi chahiye. Push karte hi workflow chalne lagta hai (Actions tab mein
+   "Keep Render Awake" dikhega).
+2. **Vercel cron (optional)** — `keep-alive/vercel-ping/` mein `api/ping.js` +
+   `vercel.json` (har 10 min). **Caveat:** Vercel Hobby (free) plan par
+   cron sirf **rozana 1 dafa** chalta hai — 10-min cron ke liye Pro chahiye.
+   Is liye Vercel cron free plan par kaam NAHI karega; GitHub Actions hi
+   sahi rasta hai.
+3. **Is VM se cron (fallback)** — har 10 min `curl -fsS https://zahidapi.onrender.com/health`
+   (exact cron spec `keep-alive/README-KEEP-ALIVE.md` mein hai).
 
 **Direct use bhi theek hai:** apne projects / bot mein Render URL
 seedha use kar sakte ho. Kisi aur ko endpoint dena ho to **Vercel
@@ -268,7 +329,8 @@ curl -o test.mp4 "localhost:3000/api/tiktok?url=https://www.tiktok.com/@abcnews/
 
 - Rate limit: 60 req/min per IP.
 - Metadata cache: 1–6 ghante (sirf metadata, file bytes kabhi cache/disk par nahi).
-- Render free: 512 MB RAM, sleep after 15 min idle — keep-alive ping baad mein lagayenge (Vercel system, alag step).
+- Render free: 512 MB RAM, sleep after 15 min idle — keep-alive har 10 min
+  ping karta hai (GitHub Actions, `keep-alive/README-KEEP-ALIVE.md` dekho).
 - SnapYT Cloudflare challenge deta hai — wo platform chain mein aakhri hai,
   us par bharosa mat karo. videodownloadertools dead hai (quota khatam).
 - yt-dlp ko Node JS runtime chahiye (`--js-runtimes node`) — Render par Node

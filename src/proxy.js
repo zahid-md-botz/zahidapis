@@ -7,9 +7,12 @@
 // File-mode downloads (downloadFile / streamToMp3) temp file mein buffer
 // hote hain taake Content-Length + Range (206) mil sake — Android Download
 // Manager chunked/unknown-length par 0.0 B Paused dikhata hai (2026-12-17).
-// /api/proxy (stream_url) bhi ab downloadFile se buffer karke inline serve
-// karta hai (browser mein play ho, Range/seek ke saath) — streamUrl() sirf
-// fallback ke liye rakha hai, koi route use nahi karta.
+// /api/proxy (stream_url) streamUrl() se PASSTHROUGH karta hai — pehla byte
+// turant, koi poori file buffer nahi (pehle downloadFile buffer karta tha,
+// 3 MB gaane par bhi 10+ second lagte the — streaming ki shikayat ki wajah).
+// File-mode downloads (downloadFile / streamToMp3) temp file buffer karte
+// hain taake Content-Length + Range (206) mil sake — Android Download
+// Manager chunked/unknown-length par 0.0 B Paused dikhata hai (2026-12-17).
 const axios = require('axios');
 const fs = require('fs');
 const os = require('os');
@@ -171,7 +174,7 @@ async function downloadFile(req, res, rawUrl, opts = {}) {
 }
 
 async function streamUrl(req, res, rawUrl, opts = {}) {
-  const { filename, contentType, referer } = opts;
+  const { filename, contentType, referer, disposition } = opts;
   await assertPublicUrl(rawUrl);
   // Browser-feel upstream fetch: rotated UA + full headers, keep-alive.
   // Accept-Encoding: identity — stream ko gzip nahi karna, warna bytes kharab.
@@ -190,7 +193,11 @@ async function streamUrl(req, res, rawUrl, opts = {}) {
   const ct = contentType || upstream.headers['content-type'] || 'application/octet-stream';
   res.status(upstream.status === 206 ? 206 : 200);
   res.setHeader('Content-Type', ct);
-  if (filename) res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, '')}"`);
+  // disposition: 'attachment' (download) ya 'inline' (browser mein play).
+  // filename ho to us ke saath, warna sirf inline header.
+  const disp = disposition || (filename ? 'attachment' : null);
+  if (filename) res.setHeader('Content-Disposition', `${disp}; filename="${filename.replace(/"/g, '')}"`);
+  else if (disp === 'inline') res.setHeader('Content-Disposition', 'inline');
   for (const h of ['content-length', 'content-range', 'accept-ranges']) {
     if (upstream.headers[h]) res.setHeader(h, upstream.headers[h]);
   }
