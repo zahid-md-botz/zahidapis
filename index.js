@@ -54,9 +54,101 @@ const apiLimiter = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: 
   handler: (req, res) => fail(res, 429, 'Too many requests — 60/min per IP. Retry after a minute.') });
 app.use('/api', apiLimiter);
 
-app.get('/', (req, res) => res.json({ status: true, creator: 'ZAIDI', service: 'zahid-direct-file-api',
-  endpoints: ['/health', '/api/ytmp3?q=|url=', '/api/ytdownloader?q=|url=', '/api/omdown?q=|url=', '/api/y2mate?q=|url=', '/api/getdl?q=|url=', '/api/ytdl?q=|url=', '/api/snapyt?q=|url=', '/api/tiktok?url=', '/api/download?url=', '/api/proxy?url=', '/api/cinemind?url=', '/api/cinemind-download?url='],
-  note: 'Direct file, Minato-style. No API key.' }));
+const HOME_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZAHID API — Direct-File Downloader</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0a0a0a;color:#f2f2f2;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:20px 14px 60px}
+.wrap{max-width:900px;margin:0 auto}
+h1{color:#e11d2e;font-size:34px;letter-spacing:1px}
+h1 span{color:#fff}
+.sub{color:#aaa;margin:6px 0 20px}
+.sub b{color:#e11d2e}
+.card{background:#141414;border:1px solid #2a2a2a;border-radius:12px;padding:16px;margin:14px 0}
+.card h2{font-size:17px;margin-bottom:6px}
+.card h2 code{color:#ff5a68}
+.card p{color:#bbb;font-size:14px;line-height:1.5}
+.params{font-size:13px;color:#999;margin-top:8px;line-height:1.7}
+.params code{background:#222;color:#ffb3b8;padding:1px 6px;border-radius:5px}
+.links{margin-top:10px;font-size:14px}
+.links a{color:#ff5a68;margin-right:14px}
+input,select{width:100%;padding:11px;border-radius:8px;border:1px solid #333;background:#1c1c1c;color:#fff;font-size:15px;margin:6px 0}
+button{background:#e11d2e;color:#fff;border:0;border-radius:8px;padding:11px 16px;font-size:15px;font-weight:700;margin:6px 6px 0 0;cursor:pointer}
+button.ghost{background:#222;color:#fff;border:1px solid #444}
+button:active{opacity:.8}
+#out{margin-top:12px;font-size:14px;word-break:break-all}
+#out a{color:#ff5a68;display:block;margin-top:6px}
+.badge{display:inline-block;background:#1d5c2e;color:#bff0c8;border-radius:20px;padding:3px 10px;font-size:12px;margin-left:8px}
+.note{color:#888;font-size:13px;line-height:1.6}
+code.inline{background:#222;color:#ffb3b8;padding:1px 6px;border-radius:5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>ZAHID <span>API</span></h1>
+<p class="sub">Direct-File Downloader — <b>no API key</b>, Minato-style. Gaana ya link do, <b>asal file</b> lo (MP3 / MP4). WhatsApp bot ke liye banayi gayi hai.</p>
+
+<div class="card">
+<h2>Try It Out <span class="badge">LIVE</span></h2>
+<p>Gaane ka naam ya YouTube link likho, phir button dabao.</p>
+<input id="q" placeholder="afsos  ya  https://www.youtube.com/watch?v=2FhgKp_lfJQ" value="afsos">
+<select id="type"><option value="mp3">MP3 (audio)</option><option value="mp4">MP4 (video)</option></select>
+<br>
+<button onclick="go('json')">JSON dekho</button>
+<button onclick="go('dl')">Download karo</button>
+<button class="ghost" onclick="go('stream')">Stream karo</button>
+<div id="out"></div>
+</div>
+
+<div class="card"><h2>GET <code>/health</code></h2><p>Server zinda hai ya nahi — yt-dlp aur ffmpeg ki status bhi deta hai.</p><div class="links"><a href="/health" target="_blank">Try: /health</a></div></div>
+
+<div class="card"><h2>GET <code>/api/ytmp3</code></h2><p>YouTube MP3 — poori chain (omdown &rarr; y2mate &rarr; getdl &rarr; ytdownloader.tech &rarr; SnapYT &rarr; yt-dlp). Asal MP3 file milti hai.</p><div class="params">Params: <code>?q=gaane ka naam</code> ya <code>?url=YouTube link</code> &nbsp;•&nbsp; <code>&amp;json=1</code> = JSON (title + download_url + stream_url)</div><div class="links"><a href="/api/ytmp3?q=afsos&amp;json=1" target="_blank">JSON example</a><a href="/api/ytmp3?q=afsos" target="_blank">Download example</a></div></div>
+
+<div class="card"><h2>GET <code>/api/ytdownloader</code></h2><p>YouTube downloader — poori chain, MP3 + MP4 dono. <b>Recommended</b> endpoint.</p><div class="params">Params: <code>?q=</code> ya <code>?url=</code> &nbsp;•&nbsp; <code>&amp;type=mp3|mp4</code> (default mp3) &nbsp;•&nbsp; <code>&amp;json=1</code> = JSON</div><div class="links"><a href="/api/ytdownloader?q=afsos&amp;json=1" target="_blank">JSON example</a><a href="/api/ytdownloader?q=afsos&amp;type=mp4" target="_blank">MP4 example</a></div></div>
+
+<div class="card"><h2>GET <code>/api/ytdl</code></h2><p>Sirf ytdownloader.tech engine — portable file URLs (browser + bot dono se khulti hain).</p><div class="params">Params: <code>?q=</code> ya <code>?url=</code> &nbsp;•&nbsp; <code>&amp;type=mp3|mp4</code> &nbsp;•&nbsp; <code>&amp;json=1</code> = JSON</div><div class="links"><a href="/api/ytdl?q=afsos&amp;json=1" target="_blank">JSON example</a><a href="/api/ytdl?q=afsos" target="_blank">Download example</a></div></div>
+
+<div class="card"><h2>GET <code>/api/omdown</code></h2><p>Sirf omdown.site — MP3 320kbps + MP4 1080p tak.</p><div class="params">Params: <code>?q=</code> ya <code>?url=</code> &nbsp;•&nbsp; <code>&amp;type=mp3|mp4</code> &nbsp;•&nbsp; <code>&amp;json=1</code> = JSON</div><div class="links"><a href="/api/omdown?q=afsos&amp;json=1" target="_blank">JSON example</a></div></div>
+
+<div class="card"><h2>GET <code>/api/y2mate</code></h2><p>Sirf y2mate (y2-mate.sc) — MP3 + MP4 converter.</p><div class="params">Params: <code>?q=</code> ya <code>?url=</code> &nbsp;•&nbsp; <code>&amp;type=mp3|mp4</code> &nbsp;•&nbsp; <code>&amp;json=1</code> = JSON</div><div class="links"><a href="/api/y2mate?q=afsos&amp;json=1" target="_blank">JSON example</a></div></div>
+
+<div class="card"><h2>GET <code>/api/getdl</code></h2><p>Sirf getdl.space — MP3 (ffmpeg se) + MP4.</p><div class="params">Params: <code>?q=</code> ya <code>?url=</code> &nbsp;•&nbsp; <code>&amp;type=mp3|mp4</code> &nbsp;•&nbsp; <code>&amp;json=1</code> = JSON</div><div class="links"><a href="/api/getdl?q=afsos&amp;json=1" target="_blank">JSON example</a></div></div>
+
+<div class="card"><h2>GET <code>/api/snapyt</code></h2><p>Sirf SnapYT — MP3 + MP4 (Cloudflare challenge aane par 502 de sakta hai).</p><div class="params">Params: <code>?q=</code> ya <code>?url=</code> &nbsp;•&nbsp; <code>&amp;type=mp3|mp4</code> &nbsp;•&nbsp; <code>&amp;json=1</code> = JSON</div><div class="links"><a href="/api/snapyt?q=afsos&amp;json=1" target="_blank">JSON example</a></div></div>
+
+<div class="card"><h2>GET <code>/api/tiktok</code></h2><p>TikTok video — no-watermark MP4, direct file.</p><div class="params">Params: <code>?url=TikTok video link</code> &nbsp;•&nbsp; <code>&amp;json=1</code> = JSON</div><div class="links"><a href="/api/tiktok?url=https%3A%2F%2Fwww.tiktok.com%2F%40abcnews%2Fvideo%2F7629844827114425630&amp;json=1" target="_blank">JSON example</a></div></div>
+
+<div class="card"><h2>GET <code>/api/download</code></h2><p>Universal downloader — YouTube (audio/video), TikTok, Instagram, Facebook, aur 1000+ sites (yt-dlp).</p><div class="params">Params: <code>?url=media link</code> &nbsp;•&nbsp; <code>&amp;type=video|audio</code> (default video) &nbsp;•&nbsp; <code>&amp;json=1</code> = JSON</div><div class="links"><a href="/api/download?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D2FhgKp_lfJQ&amp;type=video&amp;json=1" target="_blank">JSON example</a></div></div>
+
+<div class="card"><h2>GET <code>/api/proxy</code></h2><p>Stream proxy — kisi bhi media URL ko inline stream karta hai (browser mein hi khul kar play ho). Range / seek support karta hai.</p><div class="params">Params: <code>?url=media link</code> ya <code>?id=token</code> (JSON ki stream_url se) &nbsp;•&nbsp; <code>&amp;filename=</code> &nbsp;•&nbsp; <code>&amp;type=audio/mpeg</code></div><div class="links"><a href="/api/proxy?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D2FhgKp_lfJQ" target="_blank">Example (YouTube URL proxy nahi karta — direct media URL do)</a></div></div>
+
+<div class="card"><h2>GET <code>/api/cinemind</code></h2><p>MovieBox media proxy (GZMovieBox / cinemind) — <b>sirf MovieBox</b> stream/download URLs ke liye. Aam URL par 502 milega.</p><div class="params">Params: <code>?url=MovieBox media link</code></div><div class="links"><a href="/api/cinemind?url=https%3A%2F%2Fexample.com%2Fmovie.mp4" target="_blank">Example</a></div></div>
+
+<div class="card"><h2>GET <code>/api/cinemind-download</code></h2><p>MovieBox media download — attachment ke saath (naam + quality ke saath).</p><div class="params">Params: <code>?url=MovieBox media link</code> &nbsp;•&nbsp; <code>&amp;name=Movie</code> &nbsp;•&nbsp; <code>&amp;quality=720p</code></div><div class="links"><a href="/api/cinemind-download?url=https%3A%2F%2Fexample.com%2Fmovie.mp4&amp;name=Movie&amp;quality=720p" target="_blank">Example</a></div></div>
+
+<p class="note">JSON mode (<code class="inline">&amp;json=1</code>) mein har endpoint <code class="inline">download_url</code> (click karte hi downloading) aur <code class="inline">stream_url</code> (click karte hi browser mein play) deta hai — dono <b>is server ki apni URLs</b> hoti hain, raw upstream link kabhi nahi. Rate limit: 60 requests/min per IP. Kisi aur ki API call nahi hoti — sirf scraping.</p>
+</div>
+<script>
+function val(){var v=document.getElementById('q').value.trim();return v;}
+function isUrl(v){return v.indexOf('http://')===0||v.indexOf('https://')===0;}
+function go(kind){
+  var v=val(); if(!v){document.getElementById('out').innerHTML='Pehle gaane ka naam ya link likho.';return;}
+  var t=document.getElementById('type').value;
+  var base='/api/ytdownloader?'+(isUrl(v)?'url='+encodeURIComponent(v):'q='+encodeURIComponent(v))+'&type='+t;
+  var out=document.getElementById('out');
+  if(kind==='json'){window.open(base+'&json=1','_blank');out.innerHTML='<a href="'+base+'&json=1" target="_blank">JSON: '+base+'&json=1</a>';}
+  else if(kind==='dl'){window.open(base,'_blank');out.innerHTML='<a href="'+base+'" target="_blank">Download: '+base+'</a>';}
+  else{var s='/api/proxy?url='+encodeURIComponent(location.origin+base);window.open(s,'_blank');out.innerHTML='<a href="'+s+'" target="_blank">Stream: '+s+'</a>';}
+}
+</script>
+</body>
+</html>`;
+
+app.get('/', (req, res) => res.type('html').send(HOME_HTML));
 app.get('/health', async (req, res) => {
   // Fast check only — keep-alive ping kabhi binary download trigger na kare.
   const ytdlp = await checkYtdlpFast();
