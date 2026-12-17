@@ -167,7 +167,7 @@ async function attemptGetdl(ctx) {
   const name = safeFilename(ctx.title || g.title || ctx.videoId, ext);
   return { title: ctx.title || g.title, format: ext, filename: name, source: 'getdl',
     serve: (req, res) => ffmpeg
-      ? streamToMp3(req, res, audio.downloadUrl, { filename: name })
+      ? streamToMp3(req, res, audio.downloadUrl, { filename: name, referer: 'https://getdl.space/' })
       : streamUrl(req, res, audio.downloadUrl, { filename: name, contentType: 'video/mp4', referer: 'https://getdl.space/' }) };
 }
 async function attemptSnapyt(ctx) {
